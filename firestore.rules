@@ -383,7 +383,7 @@ service cloud.firestore {
         && data.scheduledTime is string && data.scheduledTime.size() >= 4 && data.scheduledTime.size() <= 8
         && data.scheduledAtIso is string && data.scheduledAtIso.size() >= 10 && data.scheduledAtIso.size() <= 40
         && data.priority in ['BAJA', 'MEDIA', 'ALTA', 'URGENTE']
-        && data.status in ['PENDIENTE', 'EN_PROCESO', 'COMPLETADO', 'VENCIDO', 'CANCELADO']
+        && data.status in ['PENDIENTE', 'PROGRAMADO', 'EN_PROCESO', 'COMPLETADO', 'VENCIDO', 'CANCELADO']
         && (!('productId' in data) || (data.productId is string && data.productId.size() <= 128))
         && (!('productName' in data) || (data.productName is string && data.productName.size() <= 120))
         && (!('productCode' in data) || (data.productCode is string && data.productCode.size() <= 40))
@@ -473,6 +473,29 @@ service cloud.firestore {
         && (!('notifyRoles' in data) || (data.notifyRoles is list && data.notifyRoles.size() <= 10 && (data.notifyRoles.size() == 0 || data.notifyRoles[0] is string)))
         && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
         && data.updatedAt == request.time;
+    }
+
+    function isValidAppConfig(data, configId) {
+      return data.keys().hasAll(['id', 'sessionTtlMinutes', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'sessionTtlMinutes', 'updatedBy', 'updatedAt'])
+        && data.id is string && data.id == configId && data.id.size() >= 1 && data.id.size() <= 64
+        && data.sessionTtlMinutes is number && data.sessionTtlMinutes >= 5 && data.sessionTtlMinutes <= 43200
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPushSubscription(data, subId) {
+      return data.keys().hasAll(['id', 'uid', 'username', 'endpoint', 'p256dh', 'auth', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'uid', 'username', 'endpoint', 'p256dh', 'auth', 'userAgent', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == subId && data.id.size() >= 1 && data.id.size() <= 128
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 60
+        && data.endpoint is string && data.endpoint.size() >= 10 && data.endpoint.size() <= 1000
+        && data.p256dh is string && data.p256dh.size() >= 10 && data.p256dh.size() <= 300
+        && data.auth is string && data.auth.size() >= 10 && data.auth.size() <= 200
+        && (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 200))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // 4. Collection Rules
@@ -744,7 +767,7 @@ service cloud.firestore {
           isAdmin() ||
           ((existing().createdBy == request.auth.uid || existing().responsibleUid == request.auth.uid)
             && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'taskType', 'responsibleUid', 'responsibleName', 'area', 'scheduledDate', 'scheduledTime', 'scheduledAtIso', 'priority', 'status', 'productId', 'productName', 'productCode', 'workerId', 'workerName', 'pendingQuantity', 'observations', 'reminderOffsets', 'completedAtIso', 'updatedAt'])) ||
-          (incoming().status in ['EN_PROCESO', 'COMPLETADO', 'VENCIDO'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'completedAtIso', 'observations', 'updatedAt']))
+          (incoming().status in ['PENDIENTE', 'PROGRAMADO', 'EN_PROCESO', 'COMPLETADO', 'VENCIDO'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'completedAtIso', 'observations', 'updatedAt']))
         );
       allow delete: if isAdmin() && isValidId(taskId);
     }
@@ -756,7 +779,7 @@ service cloud.firestore {
         && isValidReminder(incoming(), reminderId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/pendingTasks/$(incoming().taskId));
+        && (exists(/databases/$(database)/documents/pendingTasks/$(incoming().taskId)) || existsAfter(/databases/$(database)/documents/pendingTasks/$(incoming().taskId)));
       allow update: if isAuthorizedUser() && isValidId(reminderId)
         && isValidReminder(incoming(), reminderId)
         && incoming().id == existing().id
@@ -820,6 +843,39 @@ service cloud.firestore {
         && incoming().updatedBy == request.auth.uid
         && incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'model', 'dailyLimitPerUser', 'allowInventoryQueries', 'allowDeliveriesQueries', 'allowPendingCreation', 'remindersEnabled', 'stockAlertsEnabled', 'alertCheckIntervalMinutes', 'notifyRoles', 'updatedBy', 'updatedAt']);
       allow delete: if false;
+    }
+
+    match /appConfig/{configId} {
+      allow get: if isAuthorizedUser() && isValidId(configId);
+      allow list: if isAuthorizedUser();
+      allow create: if isAdmin() && isValidId(configId)
+        && isValidAppConfig(incoming(), configId)
+        && incoming().updatedBy == request.auth.uid;
+      allow update: if isAdmin() && isValidId(configId)
+        && isValidAppConfig(incoming(), configId)
+        && incoming().id == existing().id
+        && incoming().updatedBy == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['sessionTtlMinutes', 'updatedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /pushSubscriptions/{subId} {
+      allow get: if isSignedIn() && isValidId(subId) && (isAdmin() || existing().uid == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.uid == request.auth.uid);
+      allow create: if isAuthorizedUser() && isValidId(subId)
+        && isValidPushSubscription(incoming(), subId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || incoming().uid == request.auth.uid);
+      allow update: if isAuthorizedUser() && isValidId(subId)
+        && isValidPushSubscription(incoming(), subId)
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isAdmin() || existing().uid == request.auth.uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'endpoint', 'p256dh', 'auth', 'userAgent', 'updatedAt']);
+      allow delete: if (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid)) && isValidId(subId);
     }
   }
 }

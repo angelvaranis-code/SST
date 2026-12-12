@@ -1,12 +1,17 @@
 import * as XLSX from 'xlsx';
 import {
+  AiConfig,
+  AppNotification,
   AuditLog,
   Category,
   Delivery,
   DeliveryEvidence,
   IntakeEvidence,
   Movement,
+  PendingTask,
   Product,
+  ReminderRecord,
+  StockAlert,
   Supplier,
   Worker,
 } from '../types';
@@ -171,7 +176,7 @@ export function exportReportExcel(params: {
 
 export interface FullBackupPayload {
   system: 'SST DATASTOCK';
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   exportedAt: string;
   exportedBy: string;
   summary: {
@@ -184,6 +189,11 @@ export interface FullBackupPayload {
     deliveryEvidences: number;
     intakeEvidences: number;
     auditLogs: number;
+    pendingTasks?: number;
+    reminders?: number;
+    stockAlerts?: number;
+    notifications?: number;
+    aiConfig?: number;
   };
   data: {
     categories: Category[];
@@ -195,6 +205,11 @@ export interface FullBackupPayload {
     deliveryEvidences: DeliveryEvidence[];
     intakeEvidences: IntakeEvidence[];
     auditLogs: AuditLog[];
+    pendingTasks?: PendingTask[];
+    reminders?: ReminderRecord[];
+    stockAlerts?: StockAlert[];
+    notifications?: AppNotification[];
+    aiConfig?: AiConfig[];
   };
 }
 
@@ -213,7 +228,12 @@ export function validateBackupPayload(raw: unknown): { valid: boolean; error?: s
     return { valid: false, error: 'El archivo no contiene un objeto JSON válido.' };
   }
   const obj = raw as Record<string, unknown>;
-  if (obj.system !== 'SST DATASTOCK' || obj.schemaVersion !== 1 || !obj.data || typeof obj.data !== 'object') {
+  if (
+    obj.system !== 'SST DATASTOCK' ||
+    (obj.schemaVersion !== 1 && obj.schemaVersion !== 2) ||
+    !obj.data ||
+    typeof obj.data !== 'object'
+  ) {
     return { valid: false, error: 'El archivo no corresponde al formato oficial de respaldo de SST DATASTOCK.' };
   }
   const data = obj.data as Record<string, unknown>;

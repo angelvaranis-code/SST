@@ -3,14 +3,14 @@ import {
   getAdminFirestoreTokenSafe,
   hasServerUserPermission,
 } from './authService.ts';
-import { getAiConfig } from './aiConfigStore.ts';
+import { getAiConfig, hydrateAiConfigFromFirestore } from './aiConfigStore.ts';
 import {
   commitFirestoreUpsert,
   getBoliviaNowParts,
   listFirestoreCollection,
   makeServerId,
 } from './firestoreRest.ts';
-import { sendWebPushToUser } from './pushService.ts';
+import { hydratePushSubscriptionsFromFirestore, sendWebPushToUser } from './pushService.ts';
 
 interface ProductDoc {
   id: string;
@@ -58,7 +58,7 @@ interface PendingTaskDoc {
   scheduledTime: string;
   scheduledAtIso: string;
   priority: string;
-  status: 'PENDIENTE' | 'EN_PROCESO' | 'COMPLETADO' | 'VENCIDO' | 'CANCELADO';
+  status: 'PENDIENTE' | 'PROGRAMADO' | 'EN_PROCESO' | 'COMPLETADO' | 'VENCIDO' | 'CANCELADO';
   productId?: string;
   productName?: string;
   productCode?: string;
@@ -89,6 +89,26 @@ interface ReminderDoc {
 
 let isWorkerRunning = false;
 let lastStockCheckAtMs = 0;
+let lastAutomationCycleAtIso: string | null = null;
+let lastAutomationError: string | null = null;
+let lastRemindersRunAtIso: string | null = null;
+let pushHydratedFromFirestore = false;
+
+export function getAutomationRuntimeStatus(): {
+  isRunning: boolean;
+  lastCycleAtIso: string | null;
+  lastStockCheckAtIso: string | null;
+  lastRemindersRunAtIso: string | null;
+  lastError: string | null;
+} {
+  return {
+    isRunning: isWorkerRunning,
+    lastCycleAtIso: lastAutomationCycleAtIso,
+    lastStockCheckAtIso: lastStockCheckAtMs ? new Date(lastStockCheckAtMs).toISOString() : null,
+    lastRemindersRunAtIso,
+    lastError: lastAutomationError,
+  };
+}
 
 function formatOffsetHuman(offsetCode: string): string {
   switch (offsetCode) {
@@ -337,7 +357,7 @@ export async function evaluateStockAlertsAndNotify(params?: {
   let shortageAlertsSent = 0;
   const activeDeliveryTasks = pendingTasks.filter(
     (t) =>
-      (t.status === 'PENDIENTE' || t.status === 'EN_PROCESO' || t.status === 'VENCIDO') &&
+      (t.status === 'PENDIENTE' || t.status === 'PROGRAMADO' || t.status === 'EN_PROCESO' || t.status === 'VENCIDO') &&
       (t.taskType === 'ENTREGA_PRODUCTOS' || t.taskType === 'DOTACION_PERSONAL') &&
       Boolean(t.productId) &&
       Number(t.pendingQuantity || 0) > 0,
@@ -458,7 +478,7 @@ export async function processDueRemindersAndOverdueTasks(params?: {
 
   // 1. Mark overdue active tasks as VENCIDO and notify responsible user idempotently
   for (const task of tasks) {
-    if (task.status !== 'PENDIENTE' && task.status !== 'EN_PROCESO') continue;
+    if (task.status !== 'PENDIENTE' && task.status !== 'PROGRAMADO' && task.status !== 'EN_PROCESO') continue;
     const dueMs = new Date(task.scheduledAtIso).getTime();
     if (Number.isNaN(dueMs) || dueMs > nowMs) continue;
 
@@ -610,6 +630,7 @@ export async function processDueRemindersAndOverdueTasks(params?: {
     }
   }
 
+  lastRemindersRunAtIso = new Date().toISOString();
   return { overdueMarked, remindersDispatched, remindersFailed };
 }
 
@@ -620,6 +641,12 @@ export async function runAutomationCycle(): Promise<void> {
     const token = await getAdminFirestoreTokenSafe();
     if (!token) return;
 
+    await hydrateAiConfigFromFirestore(token);
+    if (!pushHydratedFromFirestore) {
+      await hydratePushSubscriptionsFromFirestore(token);
+      pushHydratedFromFirestore = true;
+    }
+
     const cfg = getAiConfig();
     if (cfg.remindersEnabled) {
       await processDueRemindersAndOverdueTasks({ token });
@@ -629,8 +656,11 @@ export async function runAutomationCycle(): Promise<void> {
     if (cfg.stockAlertsEnabled && Date.now() - lastStockCheckAtMs >= intervalMs) {
       await evaluateStockAlertsAndNotify({ token });
     }
+    lastAutomationCycleAtIso = new Date().toISOString();
+    lastAutomationError = null;
   } catch (err) {
-    console.warn('[SST DATASTOCK] Error en ciclo automático:', err instanceof Error ? err.message : err);
+    lastAutomationError = err instanceof Error ? err.message : String(err);
+    console.warn('[SST DATASTOCK] Error en ciclo automático:', lastAutomationError);
   } finally {
     isWorkerRunning = false;
   }

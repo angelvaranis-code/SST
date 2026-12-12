@@ -58,6 +58,7 @@ export interface StoredAuthUser {
   encryptedRefreshToken?: string;
   firebasePasswordOutOfSync?: boolean;
   needsFirestoreSync?: boolean;
+  knownActiveEmails?: string[];
   activationStatus?: UserActivationStatus;
   lastSyncChecks?: UserSyncChecks;
   failedAttempts: number;
@@ -1018,11 +1019,57 @@ export function getUserBySession(session: AuthSession | null): StoredAuthUser | 
   return user;
 }
 
+let sessionTtlSource: 'ENV' | 'FIRESTORE' | 'DEFAULT' = (process.env.SESSION_TTL_MINUTES || '').trim()
+  ? 'ENV'
+  : 'DEFAULT';
+
 export function getSessionTtlMinutes(): number {
   return ensureStoreLoaded().sessionTtlMinutes;
 }
 
-export function updateSessionTtlMinutes(minutes: number, actor: StoredAuthUser, ip: string): number {
+export async function syncSessionTtlFromFirestore(adminToken: string | null): Promise<number> {
+  const state = ensureStoreLoaded();
+  const envTtl = Number((process.env.SESSION_TTL_MINUTES || '').trim() || '');
+  if (Number.isInteger(envTtl) && envTtl >= 5 && envTtl <= 43200) {
+    sessionTtlSource = 'ENV';
+    return state.sessionTtlMinutes;
+  }
+  const cfg = readFirebaseConfig();
+  if (!cfg?.projectId || !cfg?.firestoreDatabaseId || !adminToken) {
+    return state.sessionTtlMinutes;
+  }
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/${cfg.firestoreDatabaseId}/documents/appConfig/runtime`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!res.ok) return state.sessionTtlMinutes;
+    const json = (await res.json()) as {
+      fields?: { sessionTtlMinutes?: { integerValue?: string; doubleValue?: number } };
+    };
+    const rawVal =
+      json.fields?.sessionTtlMinutes?.integerValue ?? json.fields?.sessionTtlMinutes?.doubleValue;
+    const parsed = Number(rawVal);
+    if (Number.isFinite(parsed) && parsed >= 5 && parsed <= 43200) {
+      const bounded = Math.round(parsed);
+      if (state.sessionTtlMinutes !== bounded) {
+        state.sessionTtlMinutes = bounded;
+        persistStore(state);
+      }
+      sessionTtlSource = 'FIRESTORE';
+    }
+  } catch {
+    // Keep existing TTL if unreachable
+  }
+  return state.sessionTtlMinutes;
+}
+
+export async function updateSessionTtlMinutes(
+  minutes: number,
+  actor: StoredAuthUser,
+  ip: string,
+): Promise<number> {
   const state = ensureStoreLoaded();
   const bounded = Math.max(5, Math.min(43200, Math.round(minutes)));
   state.sessionTtlMinutes = bounded;
@@ -1035,6 +1082,44 @@ export function updateSessionTtlMinutes(minutes: number, actor: StoredAuthUser, 
     success: true,
   });
   persistStore(state);
+
+  const cfg = readFirebaseConfig();
+  const adminToken = await getAdminFirestoreToken(state);
+  if (cfg?.projectId && cfg?.firestoreDatabaseId && adminToken) {
+    const docPath = `projects/${cfg.projectId}/databases/${cfg.firestoreDatabaseId}/documents/appConfig/runtime`;
+    const commitUrl = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/${cfg.firestoreDatabaseId}/documents:commit`;
+    try {
+      const res = await fetch(commitUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              update: {
+                name: docPath,
+                fields: {
+                  id: { stringValue: 'runtime' },
+                  sessionTtlMinutes: { integerValue: String(bounded) },
+                  updatedBy: { stringValue: (actor.firebaseUid || actor.id).slice(0, 128) },
+                },
+              },
+              updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.ok) {
+        sessionTtlSource = 'FIRESTORE';
+      }
+    } catch {
+      // Local change saved; remote sync will reconcile on next repair
+    }
+  }
+
   return bounded;
 }
 
@@ -1288,18 +1373,30 @@ async function ensureFirebaseAuthAccountDetailed(
     }
 
     const code = signUpRes.errorCode || signInRes.errorCode || 'FIREBASE_AUTH_ERROR';
+    let friendlyMsg = `No se pudo vincular la cuenta en Firebase Auth (${code}).`;
+    if (code === 'TOO_MANY_ATTEMPTS_TRY_LATER') {
+      friendlyMsg =
+        'Firebase Auth limitó temporalmente los intentos para esta cuenta. Espera unos minutos antes de reintentar.';
+    } else if (code === 'NETWORK_ERROR') {
+      friendlyMsg =
+        'No hay conexión estable con Firebase Auth. Verifica internet e intenta nuevamente.';
+    }
     return {
       ok: false,
       errorCode: code,
-      message: `No se pudo vincular la cuenta en Firebase Auth (${code}).`,
+      message: friendlyMsg,
     };
   }
 
   const code = signInRes.errorCode || 'FIREBASE_AUTH_ERROR';
+  const networkMsg =
+    code === 'NETWORK_ERROR'
+      ? 'Sin conexión con Firebase Auth. Verifica la red e intenta nuevamente.'
+      : `Error de comunicación con Firebase Auth (${code}).`;
   return {
     ok: false,
     errorCode: code,
-    message: `Error de comunicación con Firebase Auth (${code}).`,
+    message: networkMsg,
   };
 }
 
@@ -1537,11 +1634,14 @@ interface ParsedFirestoreUserDoc {
   activo: boolean;
   mustChangePassword: boolean;
   permissions: UserPermissions;
+  updatedAtMs: number;
 }
 
 function parseFirestoreUserDocument(docObj: {
   name?: string;
   fields?: Record<string, any>;
+  updateTime?: string;
+  createTime?: string;
 }): ParsedFirestoreUserDoc | null {
   const fields = docObj.fields;
   if (!fields) return null;
@@ -1569,6 +1669,15 @@ function parseFirestoreUserDocument(docObj: {
         ? 'ACTIVO'
         : 'INACTIVO';
 
+  const rawTs = String(
+    fields.updatedAt?.timestampValue ||
+      docObj.updateTime ||
+      fields.createdAt?.timestampValue ||
+      docObj.createTime ||
+      '',
+  );
+  const parsedMs = rawTs ? new Date(rawTs).getTime() : 0;
+
   return {
     uid,
     username,
@@ -1581,6 +1690,7 @@ function parseFirestoreUserDocument(docObj: {
     activo,
     mustChangePassword: Boolean(fields.mustChangePassword?.booleanValue),
     permissions: parseFirestorePermissionsMap(fields.permissions?.mapValue?.fields, role),
+    updatedAtMs: Number.isFinite(parsedMs) ? parsedMs : 0,
   };
 }
 
@@ -1597,19 +1707,21 @@ async function readFirestoreUserDocument(
       signal: AbortSignal.timeout(6000),
     });
     if (!res.ok) return null;
-    const json = (await res.json()) as { name?: string; fields?: Record<string, any> };
+    const json = (await res.json()) as {
+      name?: string;
+      fields?: Record<string, any>;
+      updateTime?: string;
+      createTime?: string;
+    };
     return parseFirestoreUserDocument(json);
   } catch {
     return null;
   }
 }
 
-async function hydrateUsersFromFirestoreDirectory(
-  state: AuthStoreState,
-  adminIdToken: string,
-): Promise<number> {
+async function fetchAllFirestoreUserDocs(adminIdToken: string): Promise<ParsedFirestoreUserDoc[]> {
   const cfg = readFirebaseConfig();
-  if (!cfg?.projectId || !cfg?.firestoreDatabaseId || !adminIdToken) return 0;
+  if (!cfg?.projectId || !cfg?.firestoreDatabaseId || !adminIdToken) return [];
   try {
     const url = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/${cfg.firestoreDatabaseId}/documents:runQuery`;
     const res = await fetch(url, {
@@ -1621,87 +1733,140 @@ async function hydrateUsersFromFirestoreDirectory(
       body: JSON.stringify({
         structuredQuery: {
           from: [{ collectionId: 'users' }],
-          limit: 200,
+          limit: 300,
         },
       }),
       signal: AbortSignal.timeout(8000),
     });
-    if (!res.ok) return 0;
+    if (!res.ok) return [];
     const rows = (await res.json()) as {
-      document?: { name?: string; fields?: Record<string, any> };
+      document?: {
+        name?: string;
+        fields?: Record<string, any>;
+        updateTime?: string;
+        createTime?: string;
+      };
     }[];
-    const parsedList = (Array.isArray(rows) ? rows : [])
+    return (Array.isArray(rows) ? rows : [])
       .map((r) => (r?.document ? parseFirestoreUserDocument(r.document) : null))
       .filter((p): p is ParsedFirestoreUserDoc => Boolean(p))
-      .sort((a, b) => Number(b.activo && b.estado === 'ACTIVO') - Number(a.activo && a.estado === 'ACTIVO'));
+      .sort((a, b) => {
+        const activeDiff =
+          Number(b.activo && b.estado === 'ACTIVO') - Number(a.activo && a.estado === 'ACTIVO');
+        if (activeDiff !== 0) return activeDiff;
+        return b.updatedAtMs - a.updatedAtMs;
+      });
+  } catch {
+    return [];
+  }
+}
 
-    const nowIso = new Date().toISOString();
-    let added = 0;
+async function hydrateUsersFromFirestoreDirectory(
+  state: AuthStoreState,
+  adminIdToken: string,
+): Promise<number> {
+  const parsedList = await fetchAllFirestoreUserDocs(adminIdToken);
+  if (parsedList.length === 0) return 0;
 
-    for (const parsed of parsedList) {
-      const existing = state.users.find(
-        (u) =>
-          u.firebaseUid === parsed.uid ||
-          normalizeUsername(u.username) === parsed.username,
-      );
-      if (!existing) {
-        if (!parsed.activo || parsed.estado !== 'ACTIVO') {
-          const activeSameName = parsedList.some(
-            (o) => o.username === parsed.username && o.activo && o.estado === 'ACTIVO',
-          );
-          if (activeSameName) continue;
-        }
-        const recoveredUser: StoredAuthUser = {
-          id:
-            parsed.username === 'ADMIN'
-              ? 'usr_admin_principal'
-              : `usr_${parsed.uid.slice(0, 12).toLowerCase()}`,
-          firebaseUid: parsed.uid,
-          username: parsed.username,
-          email: parsed.email,
-          displayName: parsed.displayName,
-          position: parsed.position,
-          area: parsed.area,
-          role: parsed.role,
-          estado: parsed.estado,
-          activo: parsed.activo,
-          mustChangePassword: parsed.mustChangePassword,
-          permissions: parsed.permissions,
-          passwordSalt: '',
-          passwordHash: '',
-          passwordSource: 'FIRESTORE_RECOVERED',
-          needsFirestoreSync: false,
-          failedAttempts: 0,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        };
-        recoveredUser.lastSyncChecks = buildUserSyncChecks(recoveredUser, {
-          firestoreVerified: true,
-        });
-        state.users.push(recoveredUser);
-        added += 1;
-      } else if (!existing.firebaseUid && parsed.activo) {
+  // Group all active emails per username in descending recency order
+  const activeEmailsByUsername = new Map<string, string[]>();
+  const canonicalByUsername = new Map<string, ParsedFirestoreUserDoc>();
+  for (const doc of parsedList) {
+    if (!canonicalByUsername.has(doc.username)) {
+      canonicalByUsername.set(doc.username, doc);
+    }
+    if (doc.activo && doc.estado === 'ACTIVO') {
+      const list = activeEmailsByUsername.get(doc.username) || [];
+      if (!list.includes(doc.email)) list.push(doc.email);
+      activeEmailsByUsername.set(doc.username, list);
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  let changed = 0;
+
+  for (const [, parsed] of canonicalByUsername) {
+    const activeEmails = activeEmailsByUsername.get(parsed.username) || [];
+    const existing = state.users.find(
+      (u) =>
+        u.firebaseUid === parsed.uid ||
+        normalizeUsername(u.username) === parsed.username,
+    );
+    if (!existing) {
+      const recoveredUser: StoredAuthUser = {
+        id:
+          parsed.username === 'ADMIN'
+            ? 'usr_admin_principal'
+            : `usr_${parsed.uid.slice(0, 12).toLowerCase()}`,
+        firebaseUid: parsed.uid,
+        username: parsed.username,
+        email: parsed.email,
+        knownActiveEmails: activeEmails,
+        displayName: parsed.displayName,
+        position: parsed.position,
+        area: parsed.area,
+        role: parsed.role,
+        estado: parsed.estado,
+        activo: parsed.activo,
+        mustChangePassword: parsed.mustChangePassword,
+        permissions: parsed.permissions,
+        passwordSalt: '',
+        passwordHash: '',
+        passwordSource: 'FIRESTORE_RECOVERED',
+        needsFirestoreSync: false,
+        failedAttempts: 0,
+        createdAt: nowIso,
+        updatedAt: parsed.updatedAtMs ? new Date(parsed.updatedAtMs).toISOString() : nowIso,
+      };
+      recoveredUser.lastSyncChecks = buildUserSyncChecks(recoveredUser, {
+        firestoreVerified: true,
+      });
+      state.users.push(recoveredUser);
+      changed += 1;
+    } else {
+      const prevEmails = (existing.knownActiveEmails || []).join(',');
+      const nextEmails = activeEmails.join(',');
+      if (nextEmails && prevEmails !== nextEmails) {
+        existing.knownActiveEmails = activeEmails;
+        changed += 1;
+      }
+      if (
+        parsed.activo &&
+        parsed.estado === 'ACTIVO' &&
+        (!existing.firebaseUid ||
+          (existing.passwordSource === 'FIRESTORE_RECOVERED' && existing.firebaseUid !== parsed.uid))
+      ) {
         existing.firebaseUid = parsed.uid;
         existing.email = parsed.email;
+        existing.displayName = parsed.displayName;
+        existing.position = parsed.position;
+        existing.area = parsed.area;
+        existing.role = parsed.role;
+        existing.estado = parsed.estado;
+        existing.activo = parsed.activo;
+        existing.mustChangePassword = parsed.mustChangePassword;
+        existing.permissions = parsed.permissions;
         existing.needsFirestoreSync = false;
+        existing.lastSyncChecks = buildUserSyncChecks(existing, {
+          firestoreVerified: true,
+        });
+        changed += 1;
       }
     }
-
-    if (added > 0) {
-      state.users = deduplicateUsers(state.users);
-      persistStore(state);
-    }
-    return added;
-  } catch {
-    return 0;
   }
+
+  if (changed > 0) {
+    state.users = deduplicateUsers(state.users);
+    persistStore(state);
+  }
+  return changed;
 }
 
 async function tryRecoverUserFromFirebaseOnLogin(
   state: AuthStoreState,
   cleanUsername: string,
   plaintextPassword: string,
-): Promise<StoredAuthUser | null> {
+): Promise<{ user: StoredAuthUser | null; networkError?: boolean }> {
   const candidateEmail = usernameToInternalEmail(cleanUsername);
   const signInRes = await identityToolkitCall('accounts:signInWithPassword', {
     email: candidateEmail,
@@ -1709,17 +1874,20 @@ async function tryRecoverUserFromFirebaseOnLogin(
     returnSecureToken: true,
   });
   if (!signInRes.ok || !signInRes.data) {
-    return null;
+    return {
+      user: null,
+      networkError: signInRes.errorCode === 'NETWORK_ERROR',
+    };
   }
 
   const uid = String(signInRes.data.localId || '');
   const idToken = String(signInRes.data.idToken || '');
   const refreshToken = String(signInRes.data.refreshToken || '');
-  if (!uid || !idToken) return null;
+  if (!uid || !idToken) return { user: null };
 
   const fsProfile = await readFirestoreUserDocument(uid, idToken);
   if (!fsProfile && cleanUsername !== 'ADMIN') {
-    return null;
+    return { user: null };
   }
 
   const nowIso = new Date().toISOString();
@@ -1765,9 +1933,10 @@ async function tryRecoverUserFromFirebaseOnLogin(
   state.users.push(recovered);
   if (role === 'SUPER_ADMIN' || role === 'ADMINISTRADOR') {
     await hydrateUsersFromFirestoreDirectory(state, idToken);
+    await syncSessionTtlFromFirestore(idToken);
   }
   persistStore(state);
-  return recovered;
+  return { user: recovered };
 }
 
 async function getAdminFirestoreToken(state: AuthStoreState): Promise<string | null> {
@@ -2024,13 +2193,20 @@ export async function authenticateUser(params: {
 
   let user = state.users.find((u) => u.username === cleanUsername);
   if (!user) {
-    const recovered = await tryRecoverUserFromFirebaseOnLogin(
+    const recoveredResult = await tryRecoverUserFromFirebaseOnLogin(
       state,
       cleanUsername,
       params.password,
     );
-    if (recovered) {
-      user = recovered;
+    if (recoveredResult.networkError) {
+      return {
+        ok: false,
+        status: 503,
+        message: 'Sin conexión estable con Firebase Auth para validar la cuenta. Verifica tu conexión a internet e intenta nuevamente.',
+      };
+    }
+    if (recoveredResult.user) {
+      user = recoveredResult.user;
     }
   }
 
@@ -2087,6 +2263,7 @@ export async function authenticateUser(params: {
 
   let passwordValid = false;
   let needsRehash = false;
+  let networkErrorDuringVerify = false;
   if (user.passwordHash && user.passwordSalt) {
     const verification = await verifyPasswordHash(
       params.password,
@@ -2097,24 +2274,45 @@ export async function authenticateUser(params: {
     needsRehash = verification.needsRehash;
   } else {
     // User recovered from Firestore directory after container restart: verify live via Firebase Auth
-    const fbVerify = await identityToolkitCall('accounts:signInWithPassword', {
-      email: user.email,
-      password: params.password,
-      returnSecureToken: true,
-    });
-    if (fbVerify.ok && fbVerify.data) {
-      passwordValid = true;
-      needsRehash = true;
-      if (fbVerify.data.localId) user.firebaseUid = String(fbVerify.data.localId);
-      if (fbVerify.data.refreshToken) {
-        user.encryptedRefreshToken = encryptToken(
-          String(fbVerify.data.refreshToken),
-          state.encryptionKey,
-        );
+    const emailCandidates = [
+      user.email,
+      ...(user.knownActiveEmails || []),
+      usernameToInternalEmail(user.username),
+    ].filter((em, idx, list) => Boolean(em) && list.indexOf(em) === idx);
+
+    for (const candidateEmail of emailCandidates) {
+      const fbVerify = await identityToolkitCall('accounts:signInWithPassword', {
+        email: candidateEmail,
+        password: params.password,
+        returnSecureToken: true,
+      });
+      if (fbVerify.ok && fbVerify.data) {
+        passwordValid = true;
+        needsRehash = true;
+        user.email = candidateEmail;
+        if (fbVerify.data.localId) user.firebaseUid = String(fbVerify.data.localId);
+        if (fbVerify.data.refreshToken) {
+          user.encryptedRefreshToken = encryptToken(
+            String(fbVerify.data.refreshToken),
+            state.encryptionKey,
+          );
+        }
+        user.passwordSource = 'USER_CHANGED';
+        user.firebasePasswordOutOfSync = false;
+        break;
       }
-      user.passwordSource = 'USER_CHANGED';
-      user.firebasePasswordOutOfSync = false;
+      if (fbVerify.errorCode === 'NETWORK_ERROR') {
+        networkErrorDuringVerify = true;
+      }
     }
+  }
+
+  if (!passwordValid && networkErrorDuringVerify) {
+    return {
+      ok: false,
+      status: 503,
+      message: 'Sin conexión a internet o sin respuesta de Firebase Auth. Reintenta cuando se restablezca la conectividad.',
+    };
   }
 
   if (!passwordValid) {
@@ -2203,6 +2401,7 @@ export async function authenticateUser(params: {
     if (adminToken) {
       await hydrateUsersFromFirestoreDirectory(state, adminToken);
       await syncPendingUsersToFirestore(state, adminToken);
+      await syncSessionTtlFromFirestore(adminToken);
     }
   }
 
@@ -2753,7 +2952,33 @@ async function reconcileInitialFirebaseProfiles(state: AuthStoreState): Promise<
   if (adminIdToken) {
     await hydrateUsersFromFirestoreDirectory(state, adminIdToken);
     await syncPendingUsersToFirestore(state, adminIdToken);
+    await syncSessionTtlFromFirestore(adminIdToken);
   }
+}
+
+export function getAuthRuntimeSyncStatus(): {
+  userCount: number;
+  firestoreSyncedUsersCount: number;
+  pendingSyncUsersCount: number;
+  activeSessionsCount: number;
+  sessionTtlMinutes: number;
+  sessionTtlSource: 'ENV' | 'FIRESTORE' | 'DEFAULT';
+} {
+  const state = ensureStoreLoaded();
+  const activeNow = Date.now();
+  const activeSessions = state.sessions.filter((s) => s.expiresAt > activeNow);
+  const activeUsers = state.users.filter((u) => u.activo && u.estado === 'ACTIVO');
+  const synced = activeUsers.filter(
+    (u) => Boolean(u.firebaseUid) && u.needsFirestoreSync === false,
+  ).length;
+  return {
+    userCount: state.users.length,
+    firestoreSyncedUsersCount: synced,
+    pendingSyncUsersCount: Math.max(0, activeUsers.length - synced),
+    activeSessionsCount: activeSessions.length,
+    sessionTtlMinutes: state.sessionTtlMinutes,
+    sessionTtlSource,
+  };
 }
 
 async function inspectFirestoreUserDoc(
@@ -3144,6 +3369,12 @@ export async function diagnoseAndRepairAllUsers(
   // 2. Ensure env-configured accounts exist if missing (never overwrites user-changed passwords)
   await provisionInitialUsersFromEnv(state);
 
+  // 2b. Pull any remote users from Firestore directory and reconcile duplicate active docs safely
+  const preRepairAdminToken = await getAdminFirestoreToken(state);
+  if (preRepairAdminToken) {
+    await hydrateUsersFromFirestoreDirectory(state, preRepairAdminToken);
+  }
+
   // 3. Order ADMIN/SUPER_ADMIN first so adminToken is fresh before repairing dependent accounts
   const orderedUsers = [...state.users].sort((a, b) => {
     const aAdmin = a.username === 'ADMIN' || a.role === 'SUPER_ADMIN' ? 0 : 1;
@@ -3214,6 +3445,30 @@ export async function diagnoseAndRepairAllUsers(
     });
   }
 
+  // Safely mark stale duplicate active Firestore docs as INACTIVO (never delete canonical doc)
+  const postRepairAdminToken = await getAdminFirestoreToken(state);
+  let duplicateDocsDeactivated = 0;
+  if (postRepairAdminToken) {
+    const allRemoteDocs = await fetchAllFirestoreUserDocs(postRepairAdminToken);
+    const canonicalUidByUsername = new Map<string, string>();
+    for (const u of state.users) {
+      if (u.firebaseUid && u.activo && u.estado === 'ACTIVO') {
+        canonicalUidByUsername.set(normalizeUsername(u.username), u.firebaseUid);
+      }
+    }
+    for (const remoteDoc of allRemoteDocs) {
+      if (!remoteDoc.activo || remoteDoc.estado !== 'ACTIVO') continue;
+      const canonicalUid = canonicalUidByUsername.get(remoteDoc.username);
+      if (canonicalUid && canonicalUid !== remoteDoc.uid && remoteDoc.username !== 'ADMIN') {
+        await deactivatePreviousFirestoreUserDoc(remoteDoc.uid, postRepairAdminToken);
+        duplicateDocsDeactivated += 1;
+      }
+    }
+    if (duplicateDocsDeactivated > 0) {
+      await hydrateUsersFromFirestoreDirectory(state, postRepairAdminToken);
+    }
+  }
+
   const usersComplete = results.filter((r) => r.activationStatus === 'ACTIVACION_COMPLETA').length;
   const usersPending = results.length - usersComplete;
 
@@ -3221,7 +3476,7 @@ export async function diagnoseAndRepairAllUsers(
     event: 'DIAGNOSTICO_REPARACION_USUARIOS',
     username: actor.username,
     actorUsername: actor.username,
-    detail: `Auditoría y reparación ejecutada (respaldo=${backup.backupId}): ${results.length} revisados, ${usersComplete} completos, ${usersPending} pendientes, ${usersRepaired} reparados.`,
+    detail: `Auditoría y reparación ejecutada (respaldo=${backup.backupId}): ${results.length} revisados, ${usersComplete} completos, ${usersPending} pendientes, ${usersRepaired} reparados${duplicateDocsDeactivated ? `, ${duplicateDocsDeactivated} perfiles duplicados depurados` : ''}.`,
     ip,
     success: true,
   });

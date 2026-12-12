@@ -1,6 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { commitFirestoreUpsert, getBoliviaNowParts, makeServerId } from './firestoreRest.ts';
+import {
+  commitFirestoreUpsert,
+  getBoliviaNowParts,
+  getFirestoreDoc,
+  makeServerId,
+} from './firestoreRest.ts';
 
 export interface ServerAiConfig {
   id: string;
@@ -75,6 +80,9 @@ const DEFAULT_CONFIG: ServerAiConfig = {
 };
 
 let cachedAiStore: AiStoreFile | null = null;
+let aiConfigSource: 'FIRESTORE' | 'LOCAL_CACHE' | 'DEFAULT' = 'DEFAULT';
+let lastAiConfigSyncAtIso: string | null = null;
+let hydrationInFlight: Promise<boolean> | null = null;
 
 function sanitizeModelId(model: string | undefined): string {
   const valid = ALLOWED_GEMINI_MODELS.some((m) => m.id === model);
@@ -100,6 +108,7 @@ function loadAiStore(): AiStoreFile {
         logs: Array.isArray(parsed.logs) ? parsed.logs.slice(0, 300) : [],
         lastConnectionTest: parsed.lastConnectionTest,
       };
+      aiConfigSource = 'LOCAL_CACHE';
       return cachedAiStore;
     } catch {
       // rebuild cleanly
@@ -139,6 +148,96 @@ function saveAiStore(store: AiStoreFile): void {
 
 export function getAiConfig(): ServerAiConfig {
   return { ...loadAiStore().config };
+}
+
+export function getAiConfigSyncMeta(): {
+  source: 'FIRESTORE' | 'LOCAL_CACHE' | 'DEFAULT';
+  lastSyncedAtIso: string | null;
+  model: string;
+  enabled: boolean;
+} {
+  const cfg = getAiConfig();
+  return {
+    source: aiConfigSource,
+    lastSyncedAtIso: lastAiConfigSyncAtIso,
+    model: cfg.model,
+    enabled: cfg.enabled,
+  };
+}
+
+export async function hydrateAiConfigFromFirestore(adminToken: string | null): Promise<boolean> {
+  if (!adminToken) return false;
+  if (hydrationInFlight) return hydrationInFlight;
+  hydrationInFlight = (async () => {
+    try {
+      const remote = await getFirestoreDoc<Record<string, unknown>>(
+        'aiConfig',
+        'default',
+        adminToken,
+      );
+      if (!remote) return false;
+      const store = loadAiStore();
+      const merged: ServerAiConfig = {
+        ...store.config,
+        enabled:
+          typeof remote.enabled === 'boolean' ? remote.enabled : store.config.enabled,
+        model:
+          typeof remote.model === 'string'
+            ? sanitizeModelId(remote.model)
+            : store.config.model,
+        dailyLimitPerUser:
+          typeof remote.dailyLimitPerUser === 'number'
+            ? Math.max(1, Math.min(10000, Math.round(remote.dailyLimitPerUser)))
+            : store.config.dailyLimitPerUser,
+        allowInventoryQueries:
+          typeof remote.allowInventoryQueries === 'boolean'
+            ? remote.allowInventoryQueries
+            : store.config.allowInventoryQueries,
+        allowDeliveriesQueries:
+          typeof remote.allowDeliveriesQueries === 'boolean'
+            ? remote.allowDeliveriesQueries
+            : store.config.allowDeliveriesQueries,
+        allowPendingCreation:
+          typeof remote.allowPendingCreation === 'boolean'
+            ? remote.allowPendingCreation
+            : store.config.allowPendingCreation,
+        remindersEnabled:
+          typeof remote.remindersEnabled === 'boolean'
+            ? remote.remindersEnabled
+            : store.config.remindersEnabled,
+        stockAlertsEnabled:
+          typeof remote.stockAlertsEnabled === 'boolean'
+            ? remote.stockAlertsEnabled
+            : store.config.stockAlertsEnabled,
+        alertCheckIntervalMinutes:
+          typeof remote.alertCheckIntervalMinutes === 'number'
+            ? Math.max(1, Math.min(1440, Math.round(remote.alertCheckIntervalMinutes)))
+            : store.config.alertCheckIntervalMinutes,
+        notifyRoles:
+          Array.isArray(remote.notifyRoles) && remote.notifyRoles.length > 0
+            ? remote.notifyRoles.slice(0, 10).map((r) => String(r))
+            : store.config.notifyRoles,
+        updatedBy:
+          typeof remote.updatedBy === 'string' && remote.updatedBy.trim()
+            ? remote.updatedBy.slice(0, 128)
+            : store.config.updatedBy,
+        updatedAtIso:
+          typeof remote.updatedAt === 'string' && remote.updatedAt.trim()
+            ? remote.updatedAt
+            : store.config.updatedAtIso,
+      };
+      store.config = merged;
+      aiConfigSource = 'FIRESTORE';
+      lastAiConfigSyncAtIso = new Date().toISOString();
+      saveAiStore(store);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      hydrationInFlight = null;
+    }
+  })();
+  return hydrationInFlight;
 }
 
 export async function updateAiConfig(
@@ -191,7 +290,7 @@ export async function updateAiConfig(
   saveAiStore(store);
 
   if (adminToken) {
-    await commitFirestoreUpsert({
+    const ok = await commitFirestoreUpsert({
       collectionName: 'aiConfig',
       docId: 'default',
       idToken: adminToken,
@@ -213,6 +312,10 @@ export async function updateAiConfig(
         updatedBy: actorUid.slice(0, 128),
       },
     });
+    if (ok) {
+      aiConfigSource = 'FIRESTORE';
+      lastAiConfigSyncAtIso = new Date().toISOString();
+    }
   }
 
   return { ...next };

@@ -43,6 +43,7 @@ import {
   createNewProductWithAutoSku,
   deleteCategory,
   deleteIntakeDraft,
+  extractFirestoreTimestampMs,
   findSimilarProducts,
   INCOMPLETE_INTAKE_EVIDENCE_MESSAGE,
   registerAuthorizedAdjustment,
@@ -2345,6 +2346,9 @@ const EditProductModal: React.FC<{
   onError: (err: string) => void;
 }> = ({ user, categories, suppliers, existing, onClose, onSaved, onError }) => {
   const lockedSku = existing.sku || existing.code;
+  const [initialUpdatedAtMs] = useState<number | null>(() =>
+    extractFirestoreTimestampMs(existing.updatedAt),
+  );
   const [name, setName] = useState(existing.name);
   const [category, setCategory] = useState(existing.category);
   const [subcategory, setSubcategory] = useState(existing.subcategory || '');
@@ -2407,6 +2411,7 @@ const EditProductModal: React.FC<{
           observations,
           photoDataUrl,
           active: existing.active,
+          expectedUpdatedAtMs: initialUpdatedAtMs,
         },
         user,
       );

@@ -408,7 +408,13 @@ export type PendingTaskType =
   | 'OTRO';
 
 export type PendingTaskPriority = 'BAJA' | 'MEDIA' | 'ALTA' | 'URGENTE';
-export type PendingTaskStatus = 'PENDIENTE' | 'EN_PROCESO' | 'COMPLETADO' | 'VENCIDO' | 'CANCELADO';
+export type PendingTaskStatus =
+  | 'PENDIENTE'
+  | 'PROGRAMADO'
+  | 'EN_PROCESO'
+  | 'COMPLETADO'
+  | 'VENCIDO'
+  | 'CANCELADO';
 
 export interface PendingTask {
   id: string;
@@ -600,7 +606,8 @@ export type ViewId =
   | 'history'
   | 'reports'
   | 'backups'
-  | 'users';
+  | 'users'
+  | 'sync_center';
 
 export type TimePeriodFilter = 'today' | '7d' | '30d' | 'month' | 'year';
 
@@ -816,6 +823,69 @@ export interface DiagnoseAndRepairResponse {
   results: UserRepairItemResult[];
   report: AdminAuthDiagnosticsReport;
 }
+export type GlobalSyncStatus =
+  | 'CONECTADO_SINCRONIZADO'
+  | 'SINCRONIZANDO'
+  | 'SIN_INTERNET'
+  | 'CAMBIOS_PENDIENTES'
+  | 'ERROR_SINCRONIZACION';
 
+export interface CollectionSyncState {
+  key: string;
+  label: string;
+  docCount: number;
+  pendingWritesCount: number;
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+  status: 'SINCRONIZADO' | 'CACHE_LOCAL' | 'PENDIENTE' | 'SINCRONIZANDO' | 'ERROR';
+  lastUpdateAtIso: string | null;
+  lastServerConfirmAtIso: string | null;
+  lastError: string | null;
+}
 
+export interface SyncErrorLogItem {
+  id: string;
+  collectionKey: string;
+  collectionLabel: string;
+  message: string;
+  code?: string;
+  atIso: string;
+}
+
+export interface ServerSyncHealthPayload {
+  ok: boolean;
+  appVersion: string;
+  serverStartedAtIso: string;
+  serverTime: BoliviaServerTime;
+  firebase: {
+    projectId: string | null;
+    firestoreDatabaseId: string | null;
+    adminTokenAvailable: boolean;
+  };
+  auth: {
+    userCount: number;
+    firestoreSyncedUsersCount: number;
+    pendingSyncUsersCount: number;
+    activeSessionsCount: number;
+    sessionTtlMinutes: number;
+    sessionTtlSource: 'ENV' | 'FIRESTORE' | 'DEFAULT';
+  };
+  aiConfig: {
+    source: 'FIRESTORE' | 'LOCAL_CACHE' | 'DEFAULT';
+    lastSyncedAtIso: string | null;
+    model: string;
+    enabled: boolean;
+  };
+  automation: {
+    isRunning: boolean;
+    lastCycleAtIso: string | null;
+    lastStockCheckAtIso: string | null;
+    lastRemindersRunAtIso: string | null;
+    lastError: string | null;
+  };
+  push: {
+    totalSubscriptions: number;
+    vapidFromEnv: boolean;
+  };
+}
 

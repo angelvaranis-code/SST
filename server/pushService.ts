@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as webpush from 'web-push';
+import { getFirebaseProjectInfo } from './authService.ts';
+import { commitFirestoreUpsert, listFirestoreCollection } from './firestoreRest.ts';
 
 export interface StoredPushSubscription {
   id: string;
@@ -101,7 +103,7 @@ export function getVapidPublicKey(): string {
   return ensurePushStoreLoaded().vapidPublicKey;
 }
 
-export function saveUserPushSubscription(params: {
+export async function saveUserPushSubscription(params: {
   uid: string;
   username: string;
   subscription: {
@@ -109,18 +111,25 @@ export function saveUserPushSubscription(params: {
     keys: { p256dh: string; auth: string };
   };
   userAgent?: string;
-}): StoredPushSubscription {
+  idToken?: string | null;
+}): Promise<StoredPushSubscription> {
   const store = ensurePushStoreLoaded();
   const now = new Date().toISOString();
   const existingIdx = store.subscriptions.findIndex(
     (s) => s.endpoint === params.subscription.endpoint,
   );
 
+  const stableHash = crypto
+    .createHash('sha256')
+    .update(`${params.uid}:${params.subscription.endpoint}`)
+    .digest('hex')
+    .slice(0, 16);
+
   const record: StoredPushSubscription = {
     id:
       existingIdx >= 0
         ? store.subscriptions[existingIdx].id
-        : `push_${crypto.randomBytes(6).toString('hex')}`,
+        : `push_${stableHash}`,
     uid: params.uid,
     username: params.username,
     endpoint: params.subscription.endpoint,
@@ -139,20 +148,114 @@ export function saveUserPushSubscription(params: {
     store.subscriptions.push(record);
   }
   persistPushStore(store);
+
+  if (params.idToken) {
+    await commitFirestoreUpsert({
+      collectionName: 'pushSubscriptions',
+      docId: record.id,
+      idToken: params.idToken,
+      preserveCreatedAt: existingIdx >= 0,
+      data: {
+        id: record.id,
+        uid: record.uid,
+        username: record.username.slice(0, 60),
+        endpoint: record.endpoint.slice(0, 1000),
+        p256dh: record.keys.p256dh.slice(0, 300),
+        auth: record.keys.auth.slice(0, 200),
+        userAgent: (record.userAgent || '').slice(0, 200),
+      },
+    }).catch(() => false);
+  }
+
   return record;
 }
 
-export function removeUserPushSubscription(uid: string, endpoint?: string): number {
+export async function removeUserPushSubscription(
+  uid: string,
+  endpoint?: string,
+  idToken?: string | null,
+): Promise<number> {
   const store = ensurePushStoreLoaded();
-  const before = store.subscriptions.length;
-  store.subscriptions = store.subscriptions.filter((s) => {
-    if (s.uid !== uid) return true;
-    if (endpoint && s.endpoint !== endpoint) return true;
-    return false;
+  const toDelete = store.subscriptions.filter((s) => {
+    if (s.uid !== uid) return false;
+    if (endpoint && s.endpoint !== endpoint) return false;
+    return true;
   });
+  const before = store.subscriptions.length;
+  store.subscriptions = store.subscriptions.filter((s) => !toDelete.some((d) => d.id === s.id));
   const removed = before - store.subscriptions.length;
   if (removed > 0) persistPushStore(store);
+
+  const cfg = getFirebaseProjectInfo();
+  if (idToken && cfg && toDelete.length > 0) {
+    for (const sub of toDelete) {
+      const delUrl = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/${cfg.firestoreDatabaseId}/documents/pushSubscriptions/${encodeURIComponent(sub.id)}`;
+      await fetch(delUrl, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${idToken}` },
+        signal: AbortSignal.timeout(8000),
+      }).catch(() => undefined);
+    }
+  }
+
   return removed;
+}
+
+export async function hydratePushSubscriptionsFromFirestore(adminToken: string | null): Promise<number> {
+  if (!adminToken) return 0;
+  try {
+    const docs = await listFirestoreCollection<{
+      id: string;
+      uid: string;
+      username: string;
+      endpoint: string;
+      p256dh: string;
+      auth: string;
+      userAgent?: string;
+      createdAt?: string;
+      updatedAt?: string;
+    }>('pushSubscriptions', adminToken, 300);
+    if (!docs || docs.length === 0) return 0;
+
+    const store = ensurePushStoreLoaded();
+    let mergedCount = 0;
+    for (const doc of docs) {
+      if (!doc.id || !doc.uid || !doc.endpoint || !doc.p256dh || !doc.auth) continue;
+      const idx = store.subscriptions.findIndex(
+        (s) => s.endpoint === doc.endpoint || s.id === doc.id,
+      );
+      const next: StoredPushSubscription = {
+        id: doc.id,
+        uid: doc.uid,
+        username: doc.username || 'USUARIO',
+        endpoint: doc.endpoint,
+        keys: { p256dh: doc.p256dh, auth: doc.auth },
+        userAgent: doc.userAgent || '',
+        createdAt: doc.createdAt || new Date().toISOString(),
+        updatedAt: doc.updatedAt || new Date().toISOString(),
+      };
+      if (idx >= 0) {
+        store.subscriptions[idx] = next;
+      } else {
+        store.subscriptions.push(next);
+        mergedCount += 1;
+      }
+    }
+    persistPushStore(store);
+    return mergedCount;
+  } catch {
+    return 0;
+  }
+}
+
+export function getPushSyncStats(): { totalSubscriptions: number; vapidFromEnv: boolean } {
+  const store = ensurePushStoreLoaded();
+  const envPub = (process.env.VAPID_PUBLIC_KEY || '').trim();
+  const envPriv = (process.env.VAPID_PRIVATE_KEY || '').trim();
+  return {
+    totalSubscriptions: store.subscriptions.length,
+    vapidFromEnv: Boolean(envPub && envPriv),
+  };
 }
 
 export function hasUserPushSubscription(uid: string): boolean {

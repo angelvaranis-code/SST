@@ -33,6 +33,7 @@ import {
 } from '../types';
 import {
   createWorker,
+  extractFirestoreTimestampMs,
   fetchNextWorkerCodeSeq,
   getDeliveryEvidence,
   logDocumentAccessAudit,
@@ -1292,6 +1293,9 @@ const WorkerFormModal: React.FC<WorkerFormModalProps> = ({
   const [status, setStatus] = useState<WorkerStatus>(existing?.status || 'ACTIVO');
   const [observations, setObservations] = useState(existing?.observations || '');
   const [photoDataUrl, setPhotoDataUrl] = useState<string | undefined>(existing?.photoDataUrl);
+  const [initialUpdatedAtMs] = useState<number | null>(() =>
+    extractFirestoreTimestampMs(existing?.updatedAt),
+  );
   const [nextSeq, setNextSeq] = useState<number>(() => computeMaxExistingWorkerSeq(workers) + 1);
   const [saving, setSaving] = useState(false);
 
@@ -1328,6 +1332,7 @@ const WorkerFormModal: React.FC<WorkerFormModalProps> = ({
             hireDate,
             status,
             observations,
+            expectedUpdatedAtMs: initialUpdatedAtMs,
           },
           user,
         );

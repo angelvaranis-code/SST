@@ -12,7 +12,10 @@ import {
   diagnoseAndRepairAllUsers,
   getAdminBootstrapStatus,
   getAdminFirestoreTokenSafe,
+  getAuthRuntimeSyncStatus,
   getEnvConfigStatusCurrent,
+  getFirebaseIdTokenForUser,
+  getFirebaseProjectInfo,
   getSessionTtlMinutes,
   getUserBySession,
   hasServerUserPermission,
@@ -26,6 +29,7 @@ import {
   resetUserPasswordByAdmin,
   revokeUserSessionsByAdmin,
   runAuthDiagnostics,
+  syncSessionTtlFromFirestore,
   toPublicUser,
   updateSessionTtlMinutes,
   updateUserByAdmin,
@@ -37,7 +41,9 @@ import type { AccountStatus, ServerUserRole, StoredAuthUser, UserPermissions } f
 import {
   ALLOWED_GEMINI_MODELS,
   getAiConfig,
+  getAiConfigSyncMeta,
   getUserDailyUsageCount,
+  hydrateAiConfigFromFirestore,
   listAiLogs,
   updateAiConfig,
 } from './server/aiConfigStore.ts';
@@ -51,16 +57,22 @@ import {
 } from './server/aiService.ts';
 import {
   evaluateStockAlertsAndNotify,
+  getAutomationRuntimeStatus,
   processDueRemindersAndOverdueTasks,
   startAutomationScheduler,
   stopAutomationScheduler,
 } from './server/automationWorker.ts';
 import {
+  getPushSyncStats,
   getVapidPublicKey,
   hasUserPushSubscription,
+  hydratePushSubscriptionsFromFirestore,
   removeUserPushSubscription,
   saveUserPushSubscription,
 } from './server/pushService.ts';
+
+const SERVER_STARTED_AT_ISO = new Date().toISOString();
+const APP_BUILD_VERSION = process.env.K_REVISION || process.env.npm_package_version || '2026.12.12';
 
 const SESSION_COOKIE_NAME = 'sst_ds_session';
 const PORT = Number(process.env.PORT || 3000);
@@ -523,14 +535,14 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.patch('/api/admin/session-config', requireSuperAdmin, (req: AuthedRequest, res) => {
+  app.patch('/api/admin/session-config', requireSuperAdmin, async (req: AuthedRequest, res) => {
     const body = (req.body || {}) as { sessionTtlMinutes?: number };
     const mins = Number(body.sessionTtlMinutes);
     if (!Number.isFinite(mins) || mins < 5 || mins > 43200) {
       res.status(400).json({ error: 'La expiración debe estar entre 5 y 43200 minutos.' });
       return;
     }
-    const updated = updateSessionTtlMinutes(mins, req.authUser!, getClientIp(req));
+    const updated = await updateSessionTtlMinutes(mins, req.authUser!, getClientIp(req));
     res.json({ sessionTtlMinutes: updated });
   });
 
@@ -540,7 +552,14 @@ async function startServer(): Promise<void> {
   });
 
   // --- SST AI Routes (Server-Side Only, Never Expose Keys) ---
-  app.get('/api/ai/config', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/ai/config', requireAuth, async (req: AuthedRequest, res) => {
+    const meta = getAiConfigSyncMeta();
+    if (meta.source !== 'FIRESTORE') {
+      const adminToken = await getAdminFirestoreTokenSafe().catch(() => null);
+      if (adminToken) {
+        await hydrateAiConfigFromFirestore(adminToken);
+      }
+    }
     const cfg = getAiConfig();
     const usedToday = getUserDailyUsageCount(req.authUser!.username);
     res.json({
@@ -654,7 +673,7 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.post('/api/push/subscribe', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/push/subscribe', requireAuth, async (req: AuthedRequest, res) => {
     const body = (req.body || {}) as {
       subscription?: { endpoint?: string; keys?: { p256dh?: string; auth?: string } };
     };
@@ -664,7 +683,8 @@ async function startServer(): Promise<void> {
       return;
     }
     const uid = req.authUser!.firebaseUid || req.authUser!.id;
-    saveUserPushSubscription({
+    const idToken = await getFirebaseIdTokenForUser(req.authUser!).catch(() => null);
+    await saveUserPushSubscription({
       uid,
       username: req.authUser!.username,
       subscription: {
@@ -672,15 +692,73 @@ async function startServer(): Promise<void> {
         keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth },
       },
       userAgent: String(req.headers['user-agent'] || ''),
+      idToken,
     });
     res.json({ ok: true, subscribed: true });
   });
 
-  app.delete('/api/push/subscribe', requireAuth, (req: AuthedRequest, res) => {
+  app.delete('/api/push/subscribe', requireAuth, async (req: AuthedRequest, res) => {
     const uid = req.authUser!.firebaseUid || req.authUser!.id;
     const body = (req.body || {}) as { endpoint?: string };
-    const removed = removeUserPushSubscription(uid, typeof body.endpoint === 'string' ? body.endpoint : undefined);
+    const idToken = await getFirebaseIdTokenForUser(req.authUser!).catch(() => null);
+    const removed = await removeUserPushSubscription(
+      uid,
+      typeof body.endpoint === 'string' ? body.endpoint : undefined,
+      idToken,
+    );
     res.json({ ok: true, removed });
+  });
+
+  // --- Sync & Persistence Server Health Telemetry ---
+  const buildServerSyncHealthPayload = async (triggerHydration = false) => {
+    const adminToken = await getAdminFirestoreTokenSafe().catch(() => null);
+    if (adminToken && (triggerHydration || getAiConfigSyncMeta().source !== 'FIRESTORE')) {
+      await hydrateAiConfigFromFirestore(adminToken);
+      await syncSessionTtlFromFirestore(adminToken);
+      if (triggerHydration) {
+        await hydratePushSubscriptionsFromFirestore(adminToken);
+      }
+    }
+    const fbInfo = getFirebaseProjectInfo();
+    return {
+      ok: true,
+      appVersion: APP_BUILD_VERSION,
+      serverStartedAtIso: SERVER_STARTED_AT_ISO,
+      serverTime: buildBoliviaServerTime(),
+      firebase: {
+        projectId: fbInfo?.projectId || null,
+        firestoreDatabaseId: fbInfo?.firestoreDatabaseId || null,
+        adminTokenAvailable: Boolean(adminToken),
+      },
+      auth: getAuthRuntimeSyncStatus(),
+      aiConfig: getAiConfigSyncMeta(),
+      automation: getAutomationRuntimeStatus(),
+      push: getPushSyncStats(),
+    };
+  };
+
+  app.get('/api/sync/server-health', requireAuth, async (_req: AuthedRequest, res) => {
+    try {
+      const payload = await buildServerSyncHealthPayload(false);
+      res.json(payload);
+    } catch {
+      res.status(500).json({ error: 'No se pudo consultar el estado de sincronización del servidor.' });
+    }
+  });
+
+  app.post('/api/admin/sync/reconcile-server', requireSuperAdmin, async (req: AuthedRequest, res) => {
+    try {
+      const payload = await buildServerSyncHealthPayload(true);
+      recordAccessAuditEvent({
+        actor: req.authUser!,
+        event: 'RECONCILIACION_SERVIDOR_FIRESTORE',
+        detail: `Reconciliación manual ejecutada · aiConfig=${payload.aiConfig.source} (${payload.aiConfig.model}), adminToken=${payload.firebase.adminTokenAvailable}.`,
+        ip: getClientIp(req),
+      });
+      res.json(payload);
+    } catch {
+      res.status(500).json({ error: 'No se pudo reconciliar la configuración con Firestore.' });
+    }
   });
 
   // --- Ensure /api/* never falls through to HTML SPA fallback ---

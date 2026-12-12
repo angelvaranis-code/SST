@@ -18,6 +18,7 @@ import {
   PendingTask,
   PendingTaskDraft,
   Product,
+  ReminderRecord,
   StockAlert,
   Supplier,
   ToastMessage,
@@ -33,6 +34,7 @@ import {
   loginWithUsername,
   logoutSessionClient,
 } from './services/authClient';
+import { syncManager } from './services/syncService';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastContainer } from './components/ToastContainer';
 import {
@@ -52,6 +54,7 @@ import { HistoryView } from './components/HistoryView';
 import { ReportsView } from './components/ReportsView';
 import { UsersSecurityView } from './components/UsersSecurityView';
 import { BackupsView } from './components/BackupsView';
+import { SyncCenterView } from './components/SyncCenterView';
 import { PdfPreviewModal, PdfPreviewTarget } from './components/PdfPreviewModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { SstAiProvider } from './contexts/SstAiContext';
@@ -70,6 +73,7 @@ function canAccessView(user: UserAccount, view: ViewId): boolean {
   if (view === 'reports') return hasUserPermission(user, 'reports');
   if (view === 'backups') return hasUserPermission(user, 'backups');
   if (view === 'users') return isAdminAccount(user);
+  if (view === 'sync_center') return isAdminAccount(user);
   return false;
 }
 
@@ -126,6 +130,7 @@ function MainApp() {
   const [movements, setMovements] = useState<Movement[]>([]);
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
   const [pendingTasks, setPendingTasks] = useState<PendingTask[]>([]);
+  const [reminders, setReminders] = useState<ReminderRecord[]>([]);
   const [intakeDrafts, setIntakeDrafts] = useState<IntakeDraft[]>([]);
   const [stockAlerts, setStockAlerts] = useState<StockAlert[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
@@ -334,7 +339,9 @@ function MainApp() {
     if (!userAccount || !fbUid || !isFirebaseAligned) return;
     const unsubUserDoc = onSnapshot(
       doc(db, 'users', fbUid),
+      { includeMetadataChanges: true },
       (snap) => {
+        syncManager.reportDocumentSnapshot('userProfile', 'Perfil de sesión (users)', snap);
         if (!snap.exists()) return;
         const data = snap.data() as UserAccount;
         if (!data.activo || data.estado === 'BLOQUEADO' || data.estado === 'INACTIVO') {
@@ -368,7 +375,9 @@ function MainApp() {
           return haveSameUserProfile(prev, next) ? prev : next;
         });
       },
-      () => undefined,
+      (err) => {
+        syncManager.reportCollectionError('userProfile', 'Perfil de sesión (users)', err);
+      },
     );
     return () => unsubUserDoc();
   }, [userAccount?.uid, fbUid, isFirebaseAligned]);
@@ -400,6 +409,7 @@ function MainApp() {
   // Live Firestore subscriptions gated on authorized session + aligned Firebase auth + module permissions
   useEffect(() => {
     if (!isAuthorized || !userAccount || !fbUid || !isFirebaseAligned || auth.currentUser?.uid !== fbUid) {
+      syncManager.stopSessionMonitoring();
       setProducts([]);
       setCategories([]);
       setSuppliers([]);
@@ -407,11 +417,15 @@ function MainApp() {
       setMovements([]);
       setDeliveries([]);
       setPendingTasks([]);
+      setReminders([]);
       setIntakeDrafts([]);
       setStockAlerts([]);
       setNotifications([]);
       return;
     }
+
+    const stopSyncMonitor = syncManager.startSessionMonitoring();
+    syncManager.refreshServerHealth().catch(() => undefined);
 
     if (hasUserPermission(userAccount, 'inventoryWrite')) {
       ensureDefaultCategories(userAccount).catch(() => undefined);
@@ -446,63 +460,122 @@ function MainApp() {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'categories'), orderBy('name', 'asc'), limit(100)),
-          (snap) => setCategories(snap.docs.map((d) => d.data() as Category)),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'categories'),
+          { includeMetadataChanges: true },
+          (snap) => {
+            syncManager.reportQuerySnapshot('categories', 'Categorías', snap);
+            setCategories(snap.docs.map((d) => d.data() as Category));
+          },
+          (err) => {
+            syncManager.reportCollectionError('categories', 'Categorías', err);
+            handleFirestoreError(err, OperationType.LIST, 'categories');
+          },
         ),
       );
       unsubs.push(
         onSnapshot(
           query(collection(db, 'suppliers'), orderBy('name', 'asc'), limit(200)),
-          (snap) => setSuppliers(snap.docs.map((d) => d.data() as Supplier)),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'suppliers'),
+          { includeMetadataChanges: true },
+          (snap) => {
+            syncManager.reportQuerySnapshot('suppliers', 'Proveedores', snap);
+            setSuppliers(snap.docs.map((d) => d.data() as Supplier));
+          },
+          (err) => {
+            syncManager.reportCollectionError('suppliers', 'Proveedores', err);
+            handleFirestoreError(err, OperationType.LIST, 'suppliers');
+          },
         ),
       );
       unsubs.push(
         onSnapshot(
           query(collection(db, 'products'), orderBy('name', 'asc'), limit(500)),
-          (snap) => setProducts(snap.docs.map((d) => d.data() as Product)),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'products'),
+          { includeMetadataChanges: true },
+          (snap) => {
+            syncManager.reportQuerySnapshot('products', 'Productos e inventario', snap);
+            setProducts(snap.docs.map((d) => d.data() as Product));
+          },
+          (err) => {
+            syncManager.reportCollectionError('products', 'Productos e inventario', err);
+            handleFirestoreError(err, OperationType.LIST, 'products');
+          },
         ),
       );
       if (hasUserPermission(userAccount, 'inventoryWrite')) {
         unsubs.push(
           onSnapshot(
             query(collection(db, 'intakeDrafts'), orderBy('updatedAtIso', 'desc'), limit(50)),
-            (snap) => setIntakeDrafts(snap.docs.map((d) => d.data() as IntakeDraft)),
-            () => undefined,
+            { includeMetadataChanges: true },
+            (snap) => {
+              syncManager.reportQuerySnapshot('intakeDrafts', 'Borradores de ingreso', snap);
+              setIntakeDrafts(snap.docs.map((d) => d.data() as IntakeDraft));
+            },
+            (err) => syncManager.reportCollectionError('intakeDrafts', 'Borradores de ingreso', err),
           ),
         );
+      } else {
+        syncManager.markCollectionSkipped('intakeDrafts', 'Borradores de ingreso');
       }
+    } else {
+      syncManager.markCollectionSkipped('categories', 'Categorías');
+      syncManager.markCollectionSkipped('suppliers', 'Proveedores');
+      syncManager.markCollectionSkipped('products', 'Productos e inventario');
+      syncManager.markCollectionSkipped('intakeDrafts', 'Borradores de ingreso');
     }
 
     if (canReadWorkers) {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'workers'), orderBy('fullName', 'asc'), limit(500)),
-          (snap) => setWorkers(snap.docs.map((d) => d.data() as Worker)),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'workers'),
+          { includeMetadataChanges: true },
+          (snap) => {
+            syncManager.reportQuerySnapshot('workers', 'Trabajadores', snap);
+            setWorkers(snap.docs.map((d) => d.data() as Worker));
+          },
+          (err) => {
+            syncManager.reportCollectionError('workers', 'Trabajadores', err);
+            handleFirestoreError(err, OperationType.LIST, 'workers');
+          },
         ),
       );
+    } else {
+      syncManager.markCollectionSkipped('workers', 'Trabajadores');
     }
 
     if (canReadHistory) {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'movements'), orderBy('createdAt', 'desc'), limit(500)),
-          (snap) => setMovements(snap.docs.map((d) => d.data() as Movement)),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'movements'),
+          { includeMetadataChanges: true },
+          (snap) => {
+            syncManager.reportQuerySnapshot('movements', 'Movimientos de inventario', snap);
+            setMovements(snap.docs.map((d) => d.data() as Movement));
+          },
+          (err) => {
+            syncManager.reportCollectionError('movements', 'Movimientos de inventario', err);
+            handleFirestoreError(err, OperationType.LIST, 'movements');
+          },
         ),
       );
+    } else {
+      syncManager.markCollectionSkipped('movements', 'Movimientos de inventario');
     }
 
     if (canReadDeliveries) {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'deliveries'), orderBy('createdAt', 'desc'), limit(500)),
-          (snap) => setDeliveries(snap.docs.map((d) => d.data() as Delivery)),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'deliveries'),
+          { includeMetadataChanges: true },
+          (snap) => {
+            syncManager.reportQuerySnapshot('deliveries', 'Entregas y actas', snap);
+            setDeliveries(snap.docs.map((d) => d.data() as Delivery));
+          },
+          (err) => {
+            syncManager.reportCollectionError('deliveries', 'Entregas y actas', err);
+            handleFirestoreError(err, OperationType.LIST, 'deliveries');
+          },
         ),
       );
+    } else {
+      syncManager.markCollectionSkipped('deliveries', 'Entregas y actas');
     }
 
     if (canReadPending) {
@@ -510,62 +583,126 @@ function MainApp() {
         isAdminAccount(userAccount) ||
         hasUserPermission(userAccount, 'dashboard') ||
         hasUserPermission(userAccount, 'workersRead');
-      const pendingQuery = canListAllPending
-        ? query(collection(db, 'pendingTasks'), orderBy('scheduledAtIso', 'asc'), limit(300))
-        : query(
-            collection(db, 'pendingTasks'),
-            where('responsibleUid', '==', fbUid),
-            limit(300),
+      if (canListAllPending) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'pendingTasks'), orderBy('scheduledAtIso', 'asc'), limit(300)),
+            { includeMetadataChanges: true },
+            (snap) => {
+              syncManager.reportQuerySnapshot('pendingTasks', 'Pendientes generales', snap);
+              const items = snap.docs.map((d) => d.data() as PendingTask);
+              items.sort((a, b) => (a.scheduledAtIso || '').localeCompare(b.scheduledAtIso || ''));
+              setPendingTasks(items);
+            },
+            (err) => syncManager.reportCollectionError('pendingTasks', 'Pendientes generales', err),
+          ),
+        );
+      } else {
+        let respTasks: PendingTask[] = [];
+        let createdTasks: PendingTask[] = [];
+        const publishMergedPending = () => {
+          const map = new Map<string, PendingTask>();
+          for (const t of respTasks) map.set(t.id, t);
+          for (const t of createdTasks) map.set(t.id, t);
+          const merged = Array.from(map.values()).sort((a, b) =>
+            (a.scheduledAtIso || '').localeCompare(b.scheduledAtIso || ''),
           );
+          setPendingTasks(merged);
+        };
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'pendingTasks'), where('responsibleUid', '==', fbUid), limit(300)),
+            { includeMetadataChanges: true },
+            (snap) => {
+              syncManager.reportQuerySnapshot('pendingTasks', 'Pendientes generales', snap);
+              respTasks = snap.docs.map((d) => d.data() as PendingTask);
+              publishMergedPending();
+            },
+            (err) => syncManager.reportCollectionError('pendingTasks', 'Pendientes generales', err),
+          ),
+        );
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'pendingTasks'), where('createdBy', '==', fbUid), limit(300)),
+            { includeMetadataChanges: true },
+            (snap) => {
+              createdTasks = snap.docs.map((d) => d.data() as PendingTask);
+              publishMergedPending();
+            },
+            (err) => syncManager.reportCollectionError('pendingTasks', 'Pendientes generales', err),
+          ),
+        );
+      }
+
+      // Live reminders feed (Admins see all reminders; standard users see their targetUid reminders)
+      const remQuery = isAdminAccount(userAccount)
+        ? query(collection(db, 'reminders'), limit(300))
+        : query(collection(db, 'reminders'), where('targetUid', '==', fbUid), limit(300));
       unsubs.push(
         onSnapshot(
-          pendingQuery,
+          remQuery,
+          { includeMetadataChanges: true },
           (snap) => {
-            const items = snap.docs.map((d) => d.data() as PendingTask);
-            items.sort((a, b) => (a.scheduledAtIso || '').localeCompare(b.scheduledAtIso || ''));
-            setPendingTasks(items);
+            syncManager.reportQuerySnapshot('reminders', 'Recordatorios programados', snap);
+            const items = snap.docs.map((d) => d.data() as ReminderRecord);
+            items.sort((a, b) => (a.scheduledForIso || '').localeCompare(b.scheduledForIso || ''));
+            setReminders(items);
           },
-          () => undefined,
+          (err) => syncManager.reportCollectionError('reminders', 'Recordatorios programados', err),
         ),
       );
+    } else {
+      syncManager.markCollectionSkipped('pendingTasks', 'Pendientes generales');
+      syncManager.markCollectionSkipped('reminders', 'Recordatorios programados');
     }
 
     if (canReadAlerts) {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'stockAlerts'), limit(200)),
+          { includeMetadataChanges: true },
           (snap) => {
+            syncManager.reportQuerySnapshot('stockAlerts', 'Alertas de stock', snap);
             const list = snap.docs.map((d) => d.data() as StockAlert);
             list.sort((a, b) => (b.detectedAtIso || '').localeCompare(a.detectedAtIso || ''));
             setStockAlerts(list);
           },
-          () => undefined,
+          (err) => syncManager.reportCollectionError('stockAlerts', 'Alertas de stock', err),
         ),
       );
+    } else {
+      syncManager.markCollectionSkipped('stockAlerts', 'Alertas de stock');
     }
 
     // Notifications filtered by targetUid (sorted client-side to avoid composite index dependency)
     unsubs.push(
       onSnapshot(
         query(collection(db, 'notifications'), where('targetUid', '==', fbUid), limit(100)),
+        { includeMetadataChanges: true },
         (snap) => {
+          syncManager.reportQuerySnapshot('notifications', 'Notificaciones', snap);
           const items = snap.docs.map((d) => d.data() as AppNotification);
           items.sort((a, b) => (b.createdAtIso || '').localeCompare(a.createdAtIso || ''));
           setNotifications(items);
         },
-        () => undefined,
+        (err) => syncManager.reportCollectionError('notifications', 'Notificaciones', err),
       ),
     );
 
     return () => {
       unsubs.forEach((u) => u());
+      stopSyncMonitor();
     };
   }, [isAuthorized, fbUid, userAccount?.uid, userAccount?.role, userPermissionsKey]);
 
   const pendingTasksBadgeCount = useMemo(
     () =>
       pendingTasks.filter(
-        (t) => t.status === 'PENDIENTE' || t.status === 'EN_PROCESO' || t.status === 'VENCIDO',
+        (t) =>
+          t.status === 'PENDIENTE' ||
+          t.status === 'PROGRAMADO' ||
+          t.status === 'EN_PROCESO' ||
+          t.status === 'VENCIDO',
       ).length,
     [pendingTasks],
   );
@@ -839,6 +976,7 @@ function MainApp() {
             <PendingTasksView
               user={userAccount}
               tasks={pendingTasks}
+              reminders={reminders}
               products={products}
               workers={workers}
               highlightedTaskId={highlightedTaskId}
@@ -950,6 +1088,9 @@ function MainApp() {
                 workers: workers.length,
                 movements: movements.length,
                 deliveries: deliveries.length,
+                pendingTasks: pendingTasks.length,
+                reminders: reminders.length,
+                stockAlerts: stockAlerts.length,
               }}
               onNotify={notify}
             />
@@ -958,6 +1099,8 @@ function MainApp() {
           {activeView === 'users' && (
             <UsersSecurityView currentUser={userAccount} onNotify={notify} />
           )}
+
+          {activeView === 'sync_center' && <SyncCenterView onNotify={notify} />}
         </>
       )}
 

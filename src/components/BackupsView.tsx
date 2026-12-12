@@ -11,6 +11,9 @@ interface BackupsViewProps {
     workers: number;
     movements: number;
     deliveries: number;
+    pendingTasks?: number;
+    reminders?: number;
+    stockAlerts?: number;
   };
   onNotify: (title: string, description: string, variant: 'success' | 'warning' | 'error' | 'info') => void;
 }
@@ -28,7 +31,7 @@ export const BackupsView: React.FC<BackupsViewProps> = ({ user, counts, onNotify
       downloadFullBackupJson(payload);
       onNotify(
         'Respaldo descargado correctamente.',
-        `Incluye ${payload.summary.products} productos, ${payload.summary.workers} trabajadores, ${payload.summary.deliveries} actas y ${payload.summary.deliveryEvidences} evidencias fotográficas.`,
+        `Incluye ${payload.summary.products} productos, ${payload.summary.workers} trabajadores, ${payload.summary.deliveries} actas, ${payload.summary.pendingTasks || 0} pendientes, ${payload.summary.reminders || 0} recordatorios y ${payload.summary.stockAlerts || 0} alertas.`,
         'success',
       );
     } catch (err) {
@@ -79,11 +82,11 @@ export const BackupsView: React.FC<BackupsViewProps> = ({ user, counts, onNotify
           Copias de seguridad y respaldo
         </h1>
         <p className="text-sm text-[#D3D6DB] mt-0.5">
-          Exportación integral de inventario, personal, historiales, actas y evidencias fotográficas
+          Exportación integral de inventario, personal, historiales, pendientes, recordatorios, alertas, actas y evidencias fotográficas
         </p>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="rounded-2xl bg-[#3B4048] border border-[#626A75] p-4">
           <p className="text-xs text-[#D3D6DB]">Productos</p>
           <p className="font-display text-2xl font-bold text-white tabular-nums mt-1">{counts.products}</p>
@@ -100,6 +103,16 @@ export const BackupsView: React.FC<BackupsViewProps> = ({ user, counts, onNotify
           <p className="text-xs text-[#D3D6DB]">Actas y fotos</p>
           <p className="font-display text-2xl font-bold text-[#E31B36] tabular-nums mt-1">{counts.deliveries}</p>
         </div>
+        <div className="rounded-2xl bg-[#3B4048] border border-[#626A75] p-4">
+          <p className="text-xs text-[#D3D6DB]">Pendientes</p>
+          <p className="font-display text-2xl font-bold text-white tabular-nums mt-1">{counts.pendingTasks ?? 0}</p>
+        </div>
+        <div className="rounded-2xl bg-[#3B4048] border border-[#626A75] p-4">
+          <p className="text-xs text-[#D3D6DB]">Recordatorios / Alertas</p>
+          <p className="font-display text-2xl font-bold text-white tabular-nums mt-1">
+            {(counts.reminders ?? 0) + (counts.stockAlerts ?? 0)}
+          </p>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -110,7 +123,7 @@ export const BackupsView: React.FC<BackupsViewProps> = ({ user, counts, onNotify
           <div>
             <h2 className="font-display text-lg font-bold text-white">Exportar respaldo completo</h2>
             <p className="text-xs text-[#D3D6DB] mt-1 leading-relaxed">
-              Genera un paquete JSON estructurado que incluye todas las colecciones, referencias relacionales, fotografías de productos, perfiles y evidencias de entregas.
+              Genera un paquete JSON esquema v2 que incluye inventario, proveedores, personal, historiales, pendientes, recordatorios, alertas de stock, configuración IA y evidencias fotográficas.
             </p>
           </div>
           <button

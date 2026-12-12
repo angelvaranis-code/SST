@@ -319,7 +319,7 @@
         "scheduledTime": { "type": "string", "minLength": 4, "maxLength": 8 },
         "scheduledAtIso": { "type": "string", "minLength": 10, "maxLength": 40 },
         "priority": { "type": "string", "enum": ["BAJA", "MEDIA", "ALTA", "URGENTE"] },
-        "status": { "type": "string", "enum": ["PENDIENTE", "EN_PROCESO", "COMPLETADO", "VENCIDO", "CANCELADO"] },
+        "status": { "type": "string", "enum": ["PENDIENTE", "PROGRAMADO", "EN_PROCESO", "COMPLETADO", "VENCIDO", "CANCELADO"] },
         "productId": { "type": "string", "maxLength": 128 },
         "productName": { "type": "string", "maxLength": 120 },
         "productCode": { "type": "string", "maxLength": 40 },
@@ -423,6 +423,35 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "enabled", "model", "dailyLimitPerUser", "allowInventoryQueries", "allowDeliveriesQueries", "allowPendingCreation", "remindersEnabled", "stockAlertsEnabled", "alertCheckIntervalMinutes", "updatedBy", "updatedAt"]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Configuración operativa persistente de sesión y sistema gestionada por administradores",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionTtlMinutes": { "type": "number" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sessionTtlMinutes", "updatedBy", "updatedAt"]
+    },
+    "PushSubscription": {
+      "title": "PushSubscription",
+      "description": "Suscripción Web Push persistente vinculada al dispositivo del usuario autorizado",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "endpoint": { "type": "string", "minLength": 10, "maxLength": 1000 },
+        "p256dh": { "type": "string", "minLength": 10, "maxLength": 300 },
+        "auth": { "type": "string", "minLength": 10, "maxLength": 200 },
+        "userAgent": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "username", "endpoint", "p256dh", "auth", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -505,6 +534,14 @@
     "/aiConfig/{configId}": {
       "schema": { "$ref": "#/entities/AiConfig" },
       "description": "Configuración administrativa de SST AI y alertas automáticas"
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Parámetros operativos persistentes (TTL de sesión) sin exposición de secretos"
+    },
+    "/pushSubscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/PushSubscription" },
+      "description": "Suscripciones Web Push persistentes por usuario"
     }
   }
 }

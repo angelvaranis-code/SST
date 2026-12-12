@@ -19,12 +19,14 @@ import {
   PendingTaskStatus,
   PendingTaskType,
   Product,
+  ReminderRecord,
   UserAccount,
   Worker,
 } from '../types';
 import {
   formatBoliviaDateIso,
   formatDateEs,
+  formatDateTimeEs,
   getPendingStatusLabel,
   getPendingTypeLabel,
   getReminderOffsetLabel,
@@ -41,6 +43,7 @@ import {
 interface PendingTasksViewProps {
   user: UserAccount;
   tasks: PendingTask[];
+  reminders?: ReminderRecord[];
   products: Product[];
   workers: Worker[];
   highlightedTaskId?: string | null;
@@ -52,6 +55,7 @@ interface PendingTasksViewProps {
 const PRIORITY_OPTIONS: PendingTaskPriority[] = ['BAJA', 'MEDIA', 'ALTA', 'URGENTE'];
 const STATUS_OPTIONS: PendingTaskStatus[] = [
   'PENDIENTE',
+  'PROGRAMADO',
   'EN_PROCESO',
   'COMPLETADO',
   'VENCIDO',
@@ -61,6 +65,7 @@ const STATUS_OPTIONS: PendingTaskStatus[] = [
 export const PendingTasksView: React.FC<PendingTasksViewProps> = ({
   user,
   tasks,
+  reminders = [],
   products,
   workers,
   highlightedTaskId,
@@ -247,8 +252,24 @@ export const PendingTasksView: React.FC<PendingTasksViewProps> = ({
     }
   };
 
+  const remindersByTask = useMemo(() => {
+    const map = new Map<string, ReminderRecord[]>();
+    for (const rem of reminders) {
+      if (!rem.taskId) continue;
+      const list = map.get(rem.taskId) || [];
+      list.push(rem);
+      map.set(rem.taskId, list);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => (a.scheduledForIso || '').localeCompare(b.scheduledForIso || ''));
+    }
+    return map;
+  }, [reminders]);
+
   const kpis = useMemo(() => {
-    const active = tasks.filter((t) => t.status === 'PENDIENTE' || t.status === 'EN_PROCESO');
+    const active = tasks.filter(
+      (t) => t.status === 'PENDIENTE' || t.status === 'PROGRAMADO' || t.status === 'EN_PROCESO',
+    );
     const today = active.filter((t) => t.scheduledDate === todayIso);
     const overdue = tasks.filter((t) => t.status === 'VENCIDO');
     const done = tasks.filter((t) => t.status === 'COMPLETADO');
@@ -265,7 +286,12 @@ export const PendingTasksView: React.FC<PendingTasksViewProps> = ({
     return tasks
       .filter((t) => {
         if (statusFilter === 'ACTIVOS') {
-          return t.status === 'PENDIENTE' || t.status === 'EN_PROCESO' || t.status === 'VENCIDO';
+          return (
+            t.status === 'PENDIENTE' ||
+            t.status === 'PROGRAMADO' ||
+            t.status === 'EN_PROCESO' ||
+            t.status === 'VENCIDO'
+          );
         }
         if (statusFilter === 'HOY') {
           return t.scheduledDate === todayIso && t.status !== 'CANCELADO';
@@ -287,7 +313,8 @@ export const PendingTasksView: React.FC<PendingTasksViewProps> = ({
 
   const getStatusBadgeClass = (st: PendingTaskStatus) => {
     if (st === 'VENCIDO') return 'bg-[#FF5C70]/15 border-[#FF5C70]/45 text-[#FF5C70]';
-    if (st === 'COMPLETADO') return 'bg-white/10 border-[#D3D6DB]/45 text-white';
+    if (st === 'COMPLETADO') return 'bg-emerald-500/15 border-emerald-400/45 text-emerald-300';
+    if (st === 'PROGRAMADO') return 'bg-sky-500/15 border-sky-400/45 text-sky-300';
     if (st === 'EN_PROCESO') return 'bg-[#C8102E]/20 border-[#C8102E]/60 text-[#E31B36]';
     if (st === 'CANCELADO') return 'bg-[#454B54] border-[#626A75] text-[#D3D6DB]';
     return 'bg-[#FFB84D]/15 border-[#FFB84D]/45 text-[#FFB84D]';
@@ -300,10 +327,10 @@ export const PendingTasksView: React.FC<PendingTasksViewProps> = ({
         <div>
           <h1 className="font-display text-2xl font-extrabold text-white tracking-tight flex items-center gap-2.5">
             <CalendarClock className="w-6 h-6 text-[#E31B36]" />
-            Pendientes y Recordatorios
+            Pendientes generales y Recordatorios
           </h1>
           <p className="text-sm text-[#D3D6DB] mt-0.5">
-            Programa entregas, reposiciones y seguimientos con alertas automáticas en hora de Bolivia
+            Pendientes sincronizados en tiempo real entre dispositivos · Alertas automáticas en hora de Bolivia (UTC-04:00)
           </p>
         </div>
 
@@ -447,24 +474,60 @@ export const PendingTasksView: React.FC<PendingTasksViewProps> = ({
                       )}
                     </div>
 
-                    {task.reminderOffsets && task.reminderOffsets.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                        <BellRing className="w-3.5 h-3.5 text-[#E31B36]" />
-                        {task.reminderOffsets.map((off) => (
-                          <span
-                            key={off}
-                            className="text-[10px] px-2 py-0.5 rounded bg-[#30343B] border border-[#626A75] text-[#D3D6DB]"
-                          >
-                            {getReminderOffsetLabel(off)}
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    {(() => {
+                      const taskRems = remindersByTask.get(task.id) || [];
+                      if (taskRems.length > 0) {
+                        return (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            <BellRing className="w-3.5 h-3.5 text-[#E31B36]" />
+                            {taskRems.map((rem) => {
+                              const remClass =
+                                rem.status === 'ENVIADO'
+                                  ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                                  : rem.status === 'FALLIDO'
+                                    ? 'bg-[#FF5C70]/15 border-[#FF5C70]/40 text-[#FF5C70]'
+                                    : rem.status === 'CANCELADO'
+                                      ? 'bg-[#30343B] border-[#626A75] text-[#D3D6DB]/60 line-through'
+                                      : 'bg-[#30343B] border-[#626A75] text-[#D3D6DB]';
+                              return (
+                                <span
+                                  key={rem.id}
+                                  title={
+                                    rem.sentAtIso
+                                      ? `Enviado ${formatDateTimeEs(rem.sentAtIso)} (${rem.attempts} intento)`
+                                      : rem.lastError || `Programado para ${formatDateTimeEs(rem.scheduledForIso)}`
+                                  }
+                                  className={`text-[10px] px-2 py-0.5 rounded border ${remClass}`}
+                                >
+                                  {getReminderOffsetLabel(rem.offsetCode)} · {rem.status}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        );
+                      }
+                      if (task.reminderOffsets && task.reminderOffsets.length > 0) {
+                        return (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            <BellRing className="w-3.5 h-3.5 text-[#E31B36]" />
+                            {task.reminderOffsets.map((off) => (
+                              <span
+                                key={off}
+                                className="text-[10px] px-2 py-0.5 rounded bg-[#30343B] border border-[#626A75] text-[#D3D6DB]"
+                              >
+                                {getReminderOffsetLabel(off)}
+                              </span>
+                            ))}
+                          </div>
+                        );
+                      }
+                      return null;
+                    })()}
                   </div>
 
                   {/* Quick State Actions */}
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {task.status === 'PENDIENTE' && (
+                    {(task.status === 'PENDIENTE' || task.status === 'PROGRAMADO') && (
                       <button
                         type="button"
                         onClick={() => updatePendingTaskStatus(task, 'EN_PROCESO', user)}

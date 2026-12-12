@@ -16,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  AiConfig,
   AppNotification,
   AuditLog,
   Category,
@@ -23,6 +24,7 @@ import {
   Delivery,
   DeliveryEvidence,
   DeliveryType,
+  hasUserPermission,
   IntakeDraft,
   IntakeDraftPayload,
   IntakeEvidence,
@@ -39,6 +41,7 @@ import {
   Product,
   ReceiptDocumentType,
   ReminderRecord,
+  StockAlert,
   Supplier,
   UserAccount,
   Worker,
@@ -759,6 +762,26 @@ export async function createProduct(
   }
 }
 
+export function extractFirestoreTimestampMs(value: unknown): number | null {
+  if (!value) return null;
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  if (typeof value === 'object' && value !== null) {
+    const obj = value as { toMillis?: () => number; seconds?: number; _seconds?: number };
+    if (typeof obj.toMillis === 'function') {
+      const ms = obj.toMillis();
+      return Number.isFinite(ms) ? ms : null;
+    }
+    const secs = obj.seconds ?? obj._seconds;
+    if (typeof secs === 'number' && Number.isFinite(secs)) {
+      return secs * 1000;
+    }
+  }
+  return null;
+}
+
 export async function updateProduct(
   productId: string,
   updates: {
@@ -784,6 +807,7 @@ export async function updateProduct(
     observations?: string;
     photoDataUrl?: string;
     active: boolean;
+    expectedUpdatedAtMs?: number | null;
   },
   actor: UserAccount,
 ): Promise<void> {
@@ -800,6 +824,16 @@ export async function updateProduct(
         supplierLockRef ? tx.get(supplierLockRef) : Promise.resolve(null),
       ]);
       if (!snap.exists()) throw new Error('Producto no encontrado.');
+      const currentUpdatedMs = extractFirestoreTimestampMs(snap.data().updatedAt);
+      if (
+        updates.expectedUpdatedAtMs &&
+        currentUpdatedMs &&
+        currentUpdatedMs > updates.expectedUpdatedAtMs + 1500
+      ) {
+        throw new Error(
+          'CONFLICT_ERR:Este producto fue actualizado en otro dispositivo mientras lo editabas. Cierra, revisa los valores vigentes y vuelve a guardar.',
+        );
+      }
 
       let resolvedSupplierId: string | undefined;
       let createSupplierDoc = false;
@@ -884,6 +918,9 @@ export async function updateProduct(
     });
     triggerStockAlertEvaluation().catch(() => undefined);
   } catch (err) {
+    if (err instanceof Error && err.message.startsWith('CONFLICT_ERR:')) {
+      throw new Error(err.message.replace('CONFLICT_ERR:', ''));
+    }
     handleFirestoreError(err, OperationType.UPDATE, `products/${productId}`);
   }
 }
@@ -1493,6 +1530,7 @@ export async function updateWorker(
     hireDate: string;
     status: WorkerStatus;
     observations?: string;
+    expectedUpdatedAtMs?: number | null;
   },
   actor: UserAccount,
 ): Promise<void> {
@@ -1502,6 +1540,16 @@ export async function updateWorker(
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(workerRef);
       if (!snap.exists()) throw new Error('Trabajador no encontrado.');
+      const currentUpdatedMs = extractFirestoreTimestampMs(snap.data().updatedAt);
+      if (
+        updates.expectedUpdatedAtMs &&
+        currentUpdatedMs &&
+        currentUpdatedMs > updates.expectedUpdatedAtMs + 1500
+      ) {
+        throw new Error(
+          'CONFLICT_ERR:La ficha de este trabajador fue actualizada desde otro equipo. Actualiza los datos antes de guardar cambios.',
+        );
+      }
       // Permanent worker code is NEVER altered even if fullName is edited
       tx.update(
         workerRef,
@@ -1531,6 +1579,9 @@ export async function updateWorker(
       });
     });
   } catch (err) {
+    if (err instanceof Error && err.message.startsWith('CONFLICT_ERR:')) {
+      throw new Error(err.message.replace('CONFLICT_ERR:', ''));
+    }
     handleFirestoreError(err, OperationType.UPDATE, `workers/${workerId}`);
   }
 }
@@ -2021,6 +2072,12 @@ export async function annulMovement(
 
 export async function exportAllCollectionsForBackup(actor: UserAccount): Promise<FullBackupPayload> {
   try {
+    const adminUser = isAdminAccount(actor);
+    const canListAllPending =
+      adminUser || hasUserPermission(actor, 'dashboard') || hasUserPermission(actor, 'workersRead');
+    const canReadAlerts =
+      hasUserPermission(actor, 'inventoryRead') || hasUserPermission(actor, 'dashboard');
+
     const [
       catSnap,
       supSnap,
@@ -2031,6 +2088,12 @@ export async function exportAllCollectionsForBackup(actor: UserAccount): Promise
       delEvSnap,
       intEvSnap,
       audSnap,
+      pendingSnap,
+      pendingCreatedSnap,
+      remSnap,
+      alertSnap,
+      notifSnap,
+      aiCfgSnap,
     ] = await Promise.all([
       getDocs(query(collection(db, 'categories'), limit(200))),
       getDocs(query(collection(db, 'suppliers'), limit(200))),
@@ -2040,9 +2103,25 @@ export async function exportAllCollectionsForBackup(actor: UserAccount): Promise
       getDocs(query(collection(db, 'deliveries'), orderBy('createdAt', 'desc'), limit(1000))),
       getDocs(query(collection(db, 'deliveryEvidences'), limit(1000))),
       getDocs(query(collection(db, 'intakeEvidences'), limit(500))),
-      isAdminAccount(actor)
+      adminUser
         ? getDocs(query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(1000)))
         : Promise.resolve(null),
+      canListAllPending
+        ? getDocs(query(collection(db, 'pendingTasks'), limit(500))).catch(() => null)
+        : getDocs(query(collection(db, 'pendingTasks'), where('responsibleUid', '==', actor.uid), limit(500))).catch(() => null),
+      !canListAllPending
+        ? getDocs(query(collection(db, 'pendingTasks'), where('createdBy', '==', actor.uid), limit(500))).catch(() => null)
+        : Promise.resolve(null),
+      adminUser
+        ? getDocs(query(collection(db, 'reminders'), limit(500))).catch(() => null)
+        : getDocs(query(collection(db, 'reminders'), where('targetUid', '==', actor.uid), limit(500))).catch(() => null),
+      canReadAlerts
+        ? getDocs(query(collection(db, 'stockAlerts'), limit(300))).catch(() => null)
+        : Promise.resolve(null),
+      adminUser
+        ? getDocs(query(collection(db, 'notifications'), limit(500))).catch(() => null)
+        : getDocs(query(collection(db, 'notifications'), where('targetUid', '==', actor.uid), limit(500))).catch(() => null),
+      getDocs(query(collection(db, 'aiConfig'), limit(20))).catch(() => null),
     ]);
 
     const categories = catSnap.docs.map((d) => d.data() as Category);
@@ -2055,11 +2134,26 @@ export async function exportAllCollectionsForBackup(actor: UserAccount): Promise
     const intakeEvidences = intEvSnap.docs.map((d) => d.data() as IntakeEvidence);
     const auditLogs = audSnap ? audSnap.docs.map((d) => d.data() as AuditLog) : [];
 
+    const pendingMap = new Map<string, PendingTask>();
+    pendingSnap?.docs.forEach((d) => {
+      const item = d.data() as PendingTask;
+      pendingMap.set(item.id, item);
+    });
+    pendingCreatedSnap?.docs.forEach((d) => {
+      const item = d.data() as PendingTask;
+      pendingMap.set(item.id, item);
+    });
+    const pendingTasks = Array.from(pendingMap.values());
+    const reminders = remSnap ? remSnap.docs.map((d) => d.data() as ReminderRecord) : [];
+    const stockAlerts = alertSnap ? alertSnap.docs.map((d) => d.data() as StockAlert) : [];
+    const notifications = notifSnap ? notifSnap.docs.map((d) => d.data() as AppNotification) : [];
+    const aiConfig = aiCfgSnap ? aiCfgSnap.docs.map((d) => d.data() as AiConfig) : [];
+
     const auditId = makeId('aud');
     await setDoc(doc(db, 'auditLogs', auditId), {
       id: auditId,
       action: 'RESPALDO_EXPORTADO',
-      detail: `Respaldo completo generado (${products.length} productos, ${suppliers.length} proveedores, ${workers.length} trabajadores, ${deliveries.length} actas).`,
+      detail: `Respaldo completo v2 generado (${products.length} productos, ${workers.length} trabajadores, ${deliveries.length} actas, ${pendingTasks.length} pendientes, ${reminders.length} recordatorios, ${stockAlerts.length} alertas).`,
       actorUid: actor.uid,
       actorEmail: getSafeActorEmail(actor),
       actorName: getSafeActorName(actor),
@@ -2068,7 +2162,7 @@ export async function exportAllCollectionsForBackup(actor: UserAccount): Promise
 
     return {
       system: 'SST DATASTOCK',
-      schemaVersion: 1,
+      schemaVersion: 2,
       exportedAt: new Date().toISOString(),
       exportedBy: `${getSafeActorName(actor)} (${getSafeActorEmail(actor)})`,
       summary: {
@@ -2081,6 +2175,11 @@ export async function exportAllCollectionsForBackup(actor: UserAccount): Promise
         deliveryEvidences: deliveryEvidences.length,
         intakeEvidences: intakeEvidences.length,
         auditLogs: auditLogs.length,
+        pendingTasks: pendingTasks.length,
+        reminders: reminders.length,
+        stockAlerts: stockAlerts.length,
+        notifications: notifications.length,
+        aiConfig: aiConfig.length,
       },
       data: {
         categories,
@@ -2092,6 +2191,11 @@ export async function exportAllCollectionsForBackup(actor: UserAccount): Promise
         deliveryEvidences,
         intakeEvidences,
         auditLogs,
+        pendingTasks,
+        reminders,
+        stockAlerts,
+        notifications,
+        aiConfig,
       },
     };
   } catch (err) {
@@ -2267,6 +2371,76 @@ export async function restoreFromBackup(
           });
           restoredCount++;
         }
+      }
+    }
+
+    for (const task of payload.data.pendingTasks || []) {
+      if (!task?.id) continue;
+      const tRef = doc(db, 'pendingTasks', task.id);
+      const snap = await getDoc(tRef);
+      if (!snap.exists()) {
+        await setDoc(
+          tRef,
+          stripUndefined({
+            ...task,
+            createdBy: actor.uid,
+            createdByName: task.createdByName || actor.displayName,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
+        restoredCount++;
+      }
+    }
+
+    for (const rem of payload.data.reminders || []) {
+      if (!rem?.id || !rem?.taskId) continue;
+      const rRef = doc(db, 'reminders', rem.id);
+      const snap = await getDoc(rRef);
+      if (!snap.exists()) {
+        await setDoc(
+          rRef,
+          stripUndefined({
+            ...rem,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
+        restoredCount++;
+      }
+    }
+
+    for (const alert of payload.data.stockAlerts || []) {
+      if (!alert?.id || !alert?.productId) continue;
+      const aRef = doc(db, 'stockAlerts', alert.id);
+      const snap = await getDoc(aRef);
+      if (!snap.exists()) {
+        await setDoc(
+          aRef,
+          stripUndefined({
+            ...alert,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
+        restoredCount++;
+      }
+    }
+
+    for (const notif of payload.data.notifications || []) {
+      if (!notif?.id) continue;
+      const nRef = doc(db, 'notifications', notif.id);
+      const snap = await getDoc(nRef);
+      if (!snap.exists()) {
+        await setDoc(
+          nRef,
+          stripUndefined({
+            ...notif,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
+        restoredCount++;
       }
     }
 
@@ -2494,41 +2668,38 @@ export async function createPendingTaskWithReminders(
   });
 
   try {
-    await setDoc(doc(db, 'pendingTasks', taskId), taskPayload);
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'pendingTasks', taskId), taskPayload);
 
-    if (offsets.length > 0) {
-      const batch = writeBatch(db);
-      for (const offsetCode of offsets) {
-        const scheduledForIso = computeReminderScheduledUtcIso(scheduledAtIso, offsetCode);
-        if (!scheduledForIso) continue;
-        const remId = makeId('rem');
-        const remPayload: Omit<ReminderRecord, 'createdAt' | 'updatedAt'> & {
-          createdAt: unknown;
-          updatedAt: unknown;
-        } = {
-          id: remId,
-          taskId,
-          taskTitle: cleanTitle,
-          targetUid,
-          targetName,
-          offsetCode: offsetCode.slice(0, 40),
-          scheduledForIso,
-          status: 'PROGRAMADO',
-          channel: 'PUSH_Y_IN_APP',
-          attempts: 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        };
-        batch.set(doc(db, 'reminders', remId), remPayload);
-      }
-      await batch.commit();
+    for (const offsetCode of offsets) {
+      const scheduledForIso = computeReminderScheduledUtcIso(scheduledAtIso, offsetCode);
+      if (!scheduledForIso) continue;
+      const remId = makeId('rem');
+      const remPayload: Omit<ReminderRecord, 'createdAt' | 'updatedAt'> & {
+        createdAt: unknown;
+        updatedAt: unknown;
+      } = {
+        id: remId,
+        taskId,
+        taskTitle: cleanTitle,
+        targetUid,
+        targetName,
+        offsetCode: offsetCode.slice(0, 40),
+        scheduledForIso,
+        status: 'PROGRAMADO',
+        channel: 'PUSH_Y_IN_APP',
+        attempts: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      batch.set(doc(db, 'reminders', remId), remPayload);
     }
 
     const auditId = makeId('aud');
-    await setDoc(doc(db, 'auditLogs', auditId), {
+    batch.set(doc(db, 'auditLogs', auditId), {
       id: auditId,
       action: 'PENDIENTE_CREADO',
-      detail: `Pendiente "${cleanTitle}" programado para ${input.scheduledDate} ${input.scheduledTime} (${targetName}).`,
+      detail: `Pendiente "${cleanTitle}" programado para ${input.scheduledDate} ${input.scheduledTime} (${targetName}) con ${offsets.length} recordatorio(s).`,
       targetId: taskId,
       actorUid: actor.uid,
       actorEmail: getSafeActorEmail(actor),
@@ -2536,6 +2707,7 @@ export async function createPendingTaskWithReminders(
       createdAt: serverTimestamp(),
     });
 
+    await batch.commit();
     triggerRemindersSweep().catch(() => undefined);
 
     return {
@@ -2555,32 +2727,41 @@ export async function updatePendingTaskStatus(
   observations?: string,
 ): Promise<void> {
   try {
+    const adminUser = isAdminAccount(actor);
+    const shouldCancelReminders = nextStatus === 'COMPLETADO' || nextStatus === 'CANCELADO';
+    const remSnap = shouldCancelReminders
+      ? await getDocs(
+          adminUser
+            ? query(collection(db, 'reminders'), where('taskId', '==', task.id), limit(25))
+            : query(
+                collection(db, 'reminders'),
+                where('taskId', '==', task.id),
+                where('targetUid', '==', actor.uid),
+                limit(25),
+              ),
+        ).catch(() => null)
+      : null;
+
+    const batch = writeBatch(db);
     const patch = stripUndefined({
       status: nextStatus,
       completedAtIso: nextStatus === 'COMPLETADO' ? new Date().toISOString() : task.completedAtIso,
       observations: observations !== undefined ? observations.trim().slice(0, 500) : task.observations,
       updatedAt: serverTimestamp(),
     });
-    await updateDoc(doc(db, 'pendingTasks', task.id), patch);
+    batch.update(doc(db, 'pendingTasks', task.id), patch);
 
-    if (nextStatus === 'COMPLETADO' || nextStatus === 'CANCELADO') {
-      const remSnap = await getDocs(
-        query(collection(db, 'reminders'), where('taskId', '==', task.id), limit(25)),
-      ).catch(() => null);
-      if (remSnap && !remSnap.empty) {
-        const batch = writeBatch(db);
-        remSnap.docs.forEach((d) => {
-          const r = d.data() as ReminderRecord;
-          if (r.status === 'PROGRAMADO') {
-            batch.update(d.ref, { status: 'CANCELADO', updatedAt: serverTimestamp() });
-          }
-        });
-        await batch.commit().catch(() => undefined);
-      }
+    if (remSnap && !remSnap.empty) {
+      remSnap.docs.forEach((d) => {
+        const r = d.data() as ReminderRecord;
+        if (r.status === 'PROGRAMADO') {
+          batch.update(d.ref, { status: 'CANCELADO', updatedAt: serverTimestamp() });
+        }
+      });
     }
 
     const auditId = makeId('aud');
-    await setDoc(doc(db, 'auditLogs', auditId), {
+    batch.set(doc(db, 'auditLogs', auditId), {
       id: auditId,
       action: 'PENDIENTE_ESTADO_ACTUALIZADO',
       detail: `Pendiente "${task.title}" cambió a estado ${nextStatus}.`,
@@ -2589,7 +2770,9 @@ export async function updatePendingTaskStatus(
       actorEmail: getSafeActorEmail(actor),
       actorName: getSafeActorName(actor),
       createdAt: serverTimestamp(),
-    }).catch(() => undefined);
+    });
+
+    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `pendingTasks/${task.id}`);
   }
@@ -2604,9 +2787,22 @@ export async function updatePendingTaskDetails(
   if (!cleanTitle) throw new Error('El título del pendiente es obligatorio.');
   const scheduledAtIso = boliviaDateAndTimeToUtcIso(input.scheduledDate, input.scheduledTime);
   const offsets = Array.from(new Set((input.reminderOffsets || []).filter(Boolean))).slice(0, 10);
+  const adminUser = isAdminAccount(actor);
 
   try {
-    await updateDoc(
+    const remSnap = await getDocs(
+      adminUser
+        ? query(collection(db, 'reminders'), where('taskId', '==', taskId), limit(25))
+        : query(
+            collection(db, 'reminders'),
+            where('taskId', '==', taskId),
+            where('targetUid', '==', actor.uid),
+            limit(25),
+          ),
+    ).catch(() => null);
+
+    const batch = writeBatch(db);
+    batch.update(
       doc(db, 'pendingTasks', taskId),
       stripUndefined({
         title: cleanTitle,
@@ -2635,11 +2831,6 @@ export async function updatePendingTaskDetails(
       }),
     );
 
-    // Cancel prior pending reminders and recreate for updated schedule
-    const remSnap = await getDocs(
-      query(collection(db, 'reminders'), where('taskId', '==', taskId), limit(25)),
-    ).catch(() => null);
-    const batch = writeBatch(db);
     if (remSnap && !remSnap.empty) {
       remSnap.docs.forEach((d) => {
         const r = d.data() as ReminderRecord;
@@ -2648,7 +2839,8 @@ export async function updatePendingTaskDetails(
         }
       });
     }
-    if ((input.status || 'PENDIENTE') !== 'COMPLETADO' && (input.status || 'PENDIENTE') !== 'CANCELADO') {
+    const nextStatus = input.status || 'PENDIENTE';
+    if (nextStatus !== 'COMPLETADO' && nextStatus !== 'CANCELADO') {
       for (const offsetCode of offsets) {
         const scheduledForIso = computeReminderScheduledUtcIso(scheduledAtIso, offsetCode);
         if (!scheduledForIso) continue;
@@ -2669,7 +2861,20 @@ export async function updatePendingTaskDetails(
         });
       }
     }
-    await batch.commit().catch(() => undefined);
+
+    const auditId = makeId('aud');
+    batch.set(doc(db, 'auditLogs', auditId), {
+      id: auditId,
+      action: 'PENDIENTE_ACTUALIZADO',
+      detail: `Pendiente "${cleanTitle}" actualizado (${input.scheduledDate} ${input.scheduledTime}) · ${offsets.length} recordatorio(s).`,
+      targetId: taskId,
+      actorUid: actor.uid,
+      actorEmail: getSafeActorEmail(actor),
+      actorName: getSafeActorName(actor),
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
     triggerRemindersSweep().catch(() => undefined);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `pendingTasks/${taskId}`);

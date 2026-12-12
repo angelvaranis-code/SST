@@ -12,6 +12,7 @@ import {
   LogOut,
   Menu,
   Plus,
+  RefreshCw,
   Search,
   Shield,
   Sparkles,
@@ -24,6 +25,7 @@ import { AppNotification, hasUserPermission, isAdminAccount, UserAccount, ViewId
 import { BrandLogo } from './BrandLogo';
 import { PWAInstallButton, OfflineBanner } from './PWAInstallButton';
 import { NotificationCenter } from './NotificationCenter';
+import { SyncStatusBadge } from './SyncStatusBadge';
 
 interface LayoutProps {
   user: UserAccount;
@@ -92,6 +94,12 @@ export const Layout: React.FC<LayoutProps> = ({
       icon: <Shield className="w-4 h-4" />,
       show: isAdmin,
       badge: pendingUsersCount > 0 ? pendingUsersCount : undefined,
+    },
+    {
+      id: 'sync_center',
+      label: 'Centro de sincronización',
+      icon: <RefreshCw className="w-4 h-4" />,
+      show: isAdmin,
     },
   ];
 
@@ -211,6 +219,12 @@ export const Layout: React.FC<LayoutProps> = ({
               <Search className="w-4 h-4 text-[#E31B36]" />
               <span className="hidden sm:inline">Buscar producto, personal o acta...</span>
             </button>
+
+            <SyncStatusBadge
+              user={user}
+              onOpenSyncCenter={() => onNavigate('sync_center')}
+              onNotify={onNotify}
+            />
 
             <NotificationCenter
               notifications={notifications}

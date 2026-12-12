@@ -327,6 +327,8 @@ export function getPendingStatusLabel(status: string): string {
   switch (status) {
     case 'PENDIENTE':
       return 'Pendiente';
+    case 'PROGRAMADO':
+      return 'Programado';
     case 'EN_PROCESO':
       return 'En proceso';
     case 'COMPLETADO':
