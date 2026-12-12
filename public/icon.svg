@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="108" fill="#30343B"/>
+  <!-- Isometric geometric cube in crisp white -->
+  <path
+    d="M256 86L402 170V342L256 426L110 342V170L256 86Z"
+    stroke="#FFFFFF"
+    stroke-width="24"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M110 170L256 254L402 170M256 254V426"
+    stroke="#FFFFFF"
+    stroke-width="22"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    stroke-opacity="0.88"
+  />
+  <!-- Dark cutout halo for crisp checkmark intersection -->
+  <path
+    d="M174 256L234 316L378 172"
+    stroke="#30343B"
+    stroke-width="48"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Geometric checkmark in MOVELPRO Red #C8102E -->
+  <path
+    d="M174 256L234 316L378 172"
+    stroke="#C8102E"
+    stroke-width="30"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

@@ -1,0 +1,168 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --bg-primary: #30343B;
+    --bg-secondary: #3B4048;
+    --bg-card: #454B54;
+    --accent-primary: #C8102E;
+    --accent-hover: #A30E26;
+    --accent-highlight: #E31B36;
+    --text-primary: #FFFFFF;
+    --text-secondary: #D3D6DB;
+    --border-subtle: #626A75;
+    --status-error: #FF5C70;
+    --status-warning: #FFB84D;
+  }
+
+  html,
+  body {
+    background-color: #30343B;
+    color: #FFFFFF;
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    letter-spacing: 0.01em;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family: 'Outfit', system-ui, -apple-system, sans-serif;
+    text-wrap: balance;
+  }
+
+  .font-mono-data {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom), 0.5rem);
+}
+
+/* Custom sleek dark Gris Marengo scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #30343B;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #626A75;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #7A8491;
+}
+
+/* Embedded SST PDF VIEWER in-DOM print sheet */
+#sst-pdf-print-portal {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: letter portrait;
+    margin: 0;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  html.sst-printing-single-letter,
+  html.sst-printing-single-letter body {
+    width: 215.9mm !important;
+    height: 279.4mm !important;
+    max-width: 215.9mm !important;
+    max-height: 279.4mm !important;
+    overflow: hidden !important;
+  }
+
+  body > *:not(#sst-pdf-print-portal) {
+    display: none !important;
+  }
+
+  #sst-pdf-print-portal {
+    display: block !important;
+    width: 100%;
+    background: #ffffff;
+  }
+
+  #sst-pdf-print-portal.sst-pdf-single-page {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 215.9mm !important;
+    height: 279.4mm !important;
+    max-width: 215.9mm !important;
+    max-height: 279.4mm !important;
+    overflow: hidden !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  #sst-pdf-print-portal .sst-pdf-print-page {
+    width: 100%;
+    page-break-after: always;
+    break-after: page;
+  }
+
+  #sst-pdf-print-portal.sst-pdf-single-page .sst-pdf-print-page {
+    width: 215.9mm !important;
+    height: 279.4mm !important;
+    overflow: hidden !important;
+    page-break-after: avoid !important;
+    break-after: avoid !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+  }
+
+  #sst-pdf-print-portal .sst-pdf-print-page:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+
+  #sst-pdf-print-portal img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  #sst-pdf-print-portal.sst-pdf-single-page img {
+    width: 215.9mm !important;
+    height: 279.4mm !important;
+    max-width: 215.9mm !important;
+    max-height: 279.4mm !important;
+    object-fit: contain !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

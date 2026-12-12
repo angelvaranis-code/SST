@@ -1,0 +1,510 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Cuenta empresarial autenticada por usuario/contraseña con rol y permisos granulares en SST DATASTOCK",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "position": { "type": "string", "maxLength": 80 },
+        "area": { "type": "string", "maxLength": 80 },
+        "estado": { "type": "string", "enum": ["ACTIVO", "INACTIVO", "BLOQUEADO"] },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "USUARIO", "ADMINISTRADOR", "ENCARGADO", "CONSULTA", "PENDIENTE"] },
+        "activo": { "type": "boolean" },
+        "mustChangePassword": { "type": "boolean" },
+        "permissions": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "activo", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Categoría de producto en el inventario SST DATASTOCK",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 200 },
+        "isDefault": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "isDefault", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Proveedor normalizado de productos SST DATASTOCK",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "normalizedName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "contact": { "type": "string", "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "normalizedName", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Producto o elemento de protección personal registrado en inventario",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "subcategory": { "type": "string", "maxLength": 60 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "maxLength": 120 },
+        "brand": { "type": "string", "maxLength": 80 },
+        "model": { "type": "string", "maxLength": 80 },
+        "color": { "type": "string", "maxLength": 40 },
+        "presentation": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 500 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "integerOnly": { "type": "boolean" },
+        "stock": { "type": "number" },
+        "minStock": { "type": "number" },
+        "minStockConfigured": { "type": "boolean" },
+        "targetStock": { "type": "number" },
+        "avgDailyConsumption": { "type": "number" },
+        "leadTimeDays": { "type": "number" },
+        "location": { "type": "string", "maxLength": 100 },
+        "rackNumber": { "type": "string", "maxLength": 40 },
+        "sectorArea": { "type": "string", "maxLength": 80 },
+        "observations": { "type": "string", "maxLength": 500 },
+        "photoDataUrl": { "type": "string", "maxLength": 280000 },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "category", "unit", "integerOnly", "stock", "minStock", "active", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    },
+    "CodeLock": {
+      "title": "CodeLock",
+      "description": "Bloqueo atómico de código único para productos o trabajadores",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "targetId", "createdBy", "createdAt"]
+    },
+    "Worker": {
+      "title": "Worker",
+      "description": "Trabajador registrado para asignación y control de dotaciones",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "documentId": { "type": "string", "maxLength": 40 },
+        "position": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "area": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "department": { "type": "string", "maxLength": 80 },
+        "site": { "type": "string", "maxLength": 80 },
+        "photoDataUrl": { "type": "string", "maxLength": 280000 },
+        "hireDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["ACTIVO", "INACTIVO"] },
+        "observations": { "type": "string", "maxLength": 500 },
+        "totalDeliveries": { "type": "number" },
+        "totalUnitsDelivered": { "type": "number" },
+        "lastDeliveryDate": { "type": "string", "maxLength": 40 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "fullName", "position", "area", "hireDate", "status", "totalDeliveries", "totalUnitsDelivered", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Movement": {
+      "title": "Movement",
+      "description": "Movimiento auditable de inventario (ingreso, dotación, reposición, ajuste o anulación)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "movementNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "receiptNumber": { "type": "string", "maxLength": 40 },
+        "type": { "type": "string", "enum": ["INGRESO", "EGRESO", "AJUSTE", "DEVOLUCION", "DOTACION", "TRANSFERENCIA", "DOTACION_NUEVA", "REPOSICION_DESGASTE", "AJUSTE_AUTORIZADO", "ANULACION_AUTORIZADA"] },
+        "operationSubtype": { "type": "string", "enum": ["NUEVO_INGRESO", "REPOSICION_STOCK"] },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "productUnit": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "productDescription": { "type": "string", "maxLength": 500 },
+        "productModel": { "type": "string", "maxLength": 80 },
+        "productColor": { "type": "string", "maxLength": 40 },
+        "quantity": { "type": "number" },
+        "previousStock": { "type": "number" },
+        "newStock": { "type": "number" },
+        "workerId": { "type": "string", "maxLength": 128 },
+        "workerCode": { "type": "string", "maxLength": 40 },
+        "workerName": { "type": "string", "maxLength": 120 },
+        "workerArea": { "type": "string", "maxLength": 80 },
+        "reason": { "type": "string", "maxLength": 400 },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "invoiceRef": { "type": "string", "maxLength": 80 },
+        "documentType": { "type": "string", "enum": ["FACTURA", "RECIBO", "NOTA_ENTREGA", "DOCUMENTO_RECEPCION", "OTRO_RESPALDO"] },
+        "documentNumber": { "type": "string", "maxLength": 80 },
+        "documentDate": { "type": "string", "maxLength": 20 },
+        "documentNoNumber": { "type": "boolean" },
+        "location": { "type": "string", "maxLength": 100 },
+        "rackNumber": { "type": "string", "maxLength": 40 },
+        "sectorArea": { "type": "string", "maxLength": 80 },
+        "hasEvidence": { "type": "boolean" },
+        "receiptPdfFilename": { "type": "string", "maxLength": 180 },
+        "operationId": { "type": "string", "maxLength": 128 },
+        "observations": { "type": "string", "maxLength": 500 },
+        "deliveryId": { "type": "string", "maxLength": 128 },
+        "actaNumber": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["CONFIRMADO", "ANULADO"] },
+        "responsibleUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "responsibleName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "responsibleEmail": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "movementDate": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "movementNumber", "type", "productId", "productCode", "productName", "productUnit", "quantity", "previousStock", "newStock", "status", "responsibleUid", "responsibleName", "responsibleEmail", "movementDate", "createdAt"]
+    },
+    "Delivery": {
+      "title": "Delivery",
+      "description": "Entrega de dotación o reposición con instantánea histórica inmutable y acta PDF",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actaNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "movementId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "productCategory": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "productUnit": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "quantity": { "type": "number" },
+        "previousStock": { "type": "number" },
+        "newStock": { "type": "number" },
+        "workerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workerCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "workerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "workerDocumentId": { "type": "string", "maxLength": 40 },
+        "workerPosition": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "workerArea": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "workerDepartment": { "type": "string", "maxLength": 80 },
+        "workerSite": { "type": "string", "maxLength": 80 },
+        "deliveryType": { "type": "string", "enum": ["DOTACION_NUEVA", "REPOSICION_DESGASTE", "REPOSICION_DANO", "REPOSICION_PERDIDA", "ENTREGA_EXTRAORDINARIA", "OTRO"] },
+        "productStatus": { "type": "string", "maxLength": 60 },
+        "internalDocNumber": { "type": "string", "maxLength": 80 },
+        "workerConformity": { "type": "boolean" },
+        "verificationCode": { "type": "string", "maxLength": 80 },
+        "wearReason": { "type": "string", "maxLength": 300 },
+        "previousDeliveryId": { "type": "string", "maxLength": 128 },
+        "previousDeliveryDate": { "type": "string", "maxLength": 40 },
+        "previousDeliveryQty": { "type": "number" },
+        "elapsedTimeLabel": { "type": "string", "maxLength": 80 },
+        "observations": { "type": "string", "maxLength": 500 },
+        "oldProductPhotoStatus": { "type": "string", "enum": ["DISPONIBLE", "NO_DISPONIBLE", "NO_APLICA"] },
+        "oldProductPhotoUnavailableReason": { "type": "string", "maxLength": 250 },
+        "pdfStatus": { "type": "string", "enum": ["GENERADO", "PENDIENTE", "ERROR"] },
+        "pdfFilename": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "responsibleUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "responsibleName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "responsibleEmail": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "deliveredAtIso": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actaNumber", "movementId", "productId", "productCode", "productName", "productCategory", "productUnit", "quantity", "previousStock", "newStock", "workerId", "workerCode", "workerName", "workerPosition", "workerArea", "deliveryType", "oldProductPhotoStatus", "pdfStatus", "pdfFilename", "responsibleUid", "responsibleName", "responsibleEmail", "deliveredAtIso", "createdAt"]
+    },
+    "DeliveryEvidence": {
+      "title": "DeliveryEvidence",
+      "description": "Fotografías privadas asociadas a una entrega específica",
+      "type": "object",
+      "properties": {
+        "deliveryId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productPhotoDataUrl": { "type": "string", "minLength": 20, "maxLength": 280000 },
+        "receiverPhotoDataUrl": { "type": "string", "minLength": 20, "maxLength": 280000 },
+        "oldProductPhotoDataUrl": { "type": "string", "maxLength": 280000 },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deliveryId", "productPhotoDataUrl", "receiverPhotoDataUrl", "uploadedByUid", "createdAt"]
+    },
+    "IntakeEvidence": {
+      "title": "IntakeEvidence",
+      "description": "Respaldo fotográfico y documental de ingreso o reposición de inventario",
+      "type": "object",
+      "properties": {
+        "movementId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "photoDataUrl": { "type": "string", "maxLength": 280000 },
+        "productPhotoDataUrl": { "type": "string", "maxLength": 280000 },
+        "documentPhotoDataUrl": { "type": "string", "maxLength": 280000 },
+        "documentType": { "type": "string", "enum": ["FACTURA", "RECIBO", "NOTA_ENTREGA", "DOCUMENTO_RECEPCION", "OTRO_RESPALDO"] },
+        "documentNumber": { "type": "string", "maxLength": 80 },
+        "documentDate": { "type": "string", "maxLength": 20 },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["movementId", "uploadedByUid", "createdAt"]
+    },
+    "IntakeDraft": {
+      "title": "IntakeDraft",
+      "description": "Borrador de ingreso o reposición pendiente de completar evidencias sin afectar stock",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "operationSubtype": { "type": "string", "enum": ["NUEVO_INGRESO", "REPOSICION_STOCK"] },
+        "status": { "type": "string", "enum": ["BORRADOR", "CONFIRMADO"] },
+        "productId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "payload": { "type": "object" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "updatedAtIso": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "operationSubtype", "status", "title", "payload", "createdByUid", "createdByName", "updatedAtIso", "createdAt", "updatedAt"]
+    },
+    "Counter": {
+      "title": "Counter",
+      "description": "Contador secuencial transaccional para actas y movimientos",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "value": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "value", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Registro inmutable de auditoría de seguridad y operaciones",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "detail": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "action", "detail", "actorUid", "actorEmail", "actorName", "createdAt"]
+    },
+    "PendingTask": {
+      "title": "PendingTask",
+      "description": "Actividad o entrega pendiente en la agenda empresarial de almacén y dotaciones",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 600 },
+        "taskType": { "type": "string", "enum": ["ENTREGA_PRODUCTOS", "DOTACION_PERSONAL", "RECEPCION_MATERIALES", "REPOSICION_INVENTARIO", "COMPRA_PENDIENTE", "VERIFICACION_STOCK", "SOLICITUD_INTERNA", "INSPECCION", "ACTIVIDAD_ADMINISTRATIVA", "OTRO"] },
+        "responsibleUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "responsibleName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "area": { "type": "string", "maxLength": 80 },
+        "scheduledDate": { "type": "string", "minLength": 8, "maxLength": 12 },
+        "scheduledTime": { "type": "string", "minLength": 4, "maxLength": 8 },
+        "scheduledAtIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "priority": { "type": "string", "enum": ["BAJA", "MEDIA", "ALTA", "URGENTE"] },
+        "status": { "type": "string", "enum": ["PENDIENTE", "EN_PROCESO", "COMPLETADO", "VENCIDO", "CANCELADO"] },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 120 },
+        "productCode": { "type": "string", "maxLength": 40 },
+        "workerId": { "type": "string", "maxLength": 128 },
+        "workerName": { "type": "string", "maxLength": 120 },
+        "pendingQuantity": { "type": "number" },
+        "observations": { "type": "string", "maxLength": 500 },
+        "reminderOffsets": { "type": "array" },
+        "completedAtIso": { "type": "string", "maxLength": 40 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "taskType", "responsibleUid", "responsibleName", "scheduledDate", "scheduledTime", "scheduledAtIso", "priority", "status", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    },
+    "Reminder": {
+      "title": "Reminder",
+      "description": "Recordatorio programado vinculado a un pendiente",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "offsetCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "scheduledForIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["PROGRAMADO", "ENVIADO", "FALLIDO", "CANCELADO"] },
+        "channel": { "type": "string", "enum": ["IN_APP", "PUSH_Y_IN_APP"] },
+        "attempts": { "type": "number" },
+        "sentAtIso": { "type": "string", "maxLength": 40 },
+        "lastError": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "taskId", "taskTitle", "targetUid", "targetName", "offsetCode", "scheduledForIso", "status", "channel", "attempts", "createdAt", "updatedAt"]
+    },
+    "StockAlert": {
+      "title": "StockAlert",
+      "description": "Alerta persistida de stock bajo o producto agotado sin duplicación",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "productCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "supplierName": { "type": "string", "maxLength": 120 },
+        "currentStock": { "type": "number" },
+        "minStock": { "type": "number" },
+        "alertType": { "type": "string", "enum": ["STOCK_BAJO", "AGOTADO", "SIN_UMBRAL"] },
+        "status": { "type": "string", "enum": ["ACTIVA", "ATENDIDA", "RESUELTA"] },
+        "lastMovementDate": { "type": "string", "maxLength": 40 },
+        "detectedAtIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "resolvedAtIso": { "type": "string", "maxLength": 40 },
+        "notifiedUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "productId", "productName", "productCode", "currentStock", "minStock", "alertType", "status", "detectedAtIso", "createdAt", "updatedAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Notificación sincronizada por usuario destinatario",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["STOCK_BAJO", "PRODUCTO_AGOTADO", "ENTREGA_PENDIENTE", "ENTREGA_VENCIDA", "RECORDATORIO_PROXIMO", "SOLICITUD_REPOSICION", "PENDIENTE_COMPLETADO", "MOVIMIENTO_RELEVANTE"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "severity": { "type": "string", "enum": ["INFO", "WARNING", "URGENT"] },
+        "relatedType": { "type": "string", "enum": ["PRODUCT", "PENDING_TASK", "DELIVERY", "MOVEMENT", "REPORT"] },
+        "relatedId": { "type": "string", "maxLength": 128 },
+        "isRead": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "readAtIso": { "type": "string", "maxLength": 40 },
+        "createdAtIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "targetUid", "type", "title", "message", "severity", "isRead", "archived", "createdAtIso", "createdAt", "updatedAt"]
+    },
+    "AiConfig": {
+      "title": "AiConfig",
+      "description": "Configuración administrativa del asistente SST AI y automatización de alertas",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "enabled": { "type": "boolean" },
+        "model": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "dailyLimitPerUser": { "type": "number" },
+        "allowInventoryQueries": { "type": "boolean" },
+        "allowDeliveriesQueries": { "type": "boolean" },
+        "allowPendingCreation": { "type": "boolean" },
+        "remindersEnabled": { "type": "boolean" },
+        "stockAlertsEnabled": { "type": "boolean" },
+        "alertCheckIntervalMinutes": { "type": "number" },
+        "notifyRoles": { "type": "array" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "enabled", "model", "dailyLimitPerUser", "allowInventoryQueries", "allowDeliveriesQueries", "allowPendingCreation", "remindersEnabled", "stockAlertsEnabled", "alertCheckIntervalMinutes", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Cuentas de usuario autenticadas y control de acceso por rol"
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Catálogo de categorías de productos"
+    },
+    "/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Proveedores normalizados y deduplicados del inventario"
+    },
+    "/supplierCodes/{codeKey}": {
+      "schema": { "$ref": "#/entities/CodeLock" },
+      "description": "Índice atómico de unicidad para nombres de proveedores"
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Productos registrados con stock en tiempo real"
+    },
+    "/productCodes/{codeKey}": {
+      "schema": { "$ref": "#/entities/CodeLock" },
+      "description": "Índice atómico de unicidad para códigos y SKU de producto"
+    },
+    "/workers/{workerId}": {
+      "schema": { "$ref": "#/entities/Worker" },
+      "description": "Personal registrado de la empresa"
+    },
+    "/workerCodes/{codeKey}": {
+      "schema": { "$ref": "#/entities/CodeLock" },
+      "description": "Índice atómico de unicidad para códigos de trabajador"
+    },
+    "/movements/{movementId}": {
+      "schema": { "$ref": "#/entities/Movement" },
+      "description": "Historial general inmutable de movimientos de inventario"
+    },
+    "/deliveries/{deliveryId}": {
+      "schema": { "$ref": "#/entities/Delivery" },
+      "description": "Registro histórico de entregas de dotación y actas PDF"
+    },
+    "/deliveryEvidences/{deliveryId}": {
+      "schema": { "$ref": "#/entities/DeliveryEvidence" },
+      "description": "Evidencias fotográficas privadas por entrega"
+    },
+    "/intakeEvidences/{movementId}": {
+      "schema": { "$ref": "#/entities/IntakeEvidence" },
+      "description": "Respaldos fotográficos de ingresos de inventario"
+    },
+    "/intakeDrafts/{draftId}": {
+      "schema": { "$ref": "#/entities/IntakeDraft" },
+      "description": "Borradores pendientes de ingresos y reposiciones sin modificar stock"
+    },
+    "/counters/{counterId}": {
+      "schema": { "$ref": "#/entities/Counter" },
+      "description": "Contadores transaccionales para actas y movimientos"
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Bitácora de auditoría administrativa"
+    },
+    "/pendingTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/PendingTask" },
+      "description": "Agenda empresarial de pendientes y entregas programadas"
+    },
+    "/reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/Reminder" },
+      "description": "Recordatorios programados vinculados a pendientes"
+    },
+    "/stockAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/StockAlert" },
+      "description": "Alertas de inventario de stock bajo y agotado"
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "Notificaciones sincronizadas por usuario autorizado"
+    },
+    "/aiConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AiConfig" },
+      "description": "Configuración administrativa de SST AI y alertas automáticas"
+    }
+  }
+}
